@@ -53,7 +53,7 @@ class PhotoMeta {
 
 /// One scan = one directory: images/ plus session.json.
 class CaptureSession {
-  CaptureSession({required this.dir, required this.name, DateTime? created, List<PhotoMeta>? photos})
+  CaptureSession({required this.dir, required this.name, DateTime? created, List<PhotoMeta>? photos, this.jobId})
       : created = created ?? DateTime.now(),
         photos = photos ?? [];
 
@@ -61,6 +61,7 @@ class CaptureSession {
   String name;
   final DateTime created;
   final List<PhotoMeta> photos;
+  String? jobId; // reconstruction job on the server, once uploaded
 
   Directory get imagesDir => Directory('${dir.path}/images');
   File get _jsonFile => File('${dir.path}/session.json');
@@ -83,6 +84,7 @@ class CaptureSession {
         'version': 1,
         'name': name,
         'created': created.toUtc().toIso8601String(),
+        if (jobId != null) 'job_id': jobId,
         'photos': photos.map((p) => p.toJson()).toList(),
       }));
 
@@ -94,6 +96,7 @@ class CaptureSession {
       dir: dir,
       name: j['name'] as String,
       created: DateTime.parse(j['created'] as String),
+      jobId: j['job_id'] as String?,
       photos: (j['photos'] as List).map((e) => PhotoMeta.fromJson(e as Map<String, dynamic>)).toList(),
     );
   }

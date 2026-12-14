@@ -3,14 +3,18 @@
 Android app that photographs a space and turns the photos into a 3D model.
 
     pipeline/   photos (or app-exported zip) -> textured GLB (COLMAP + OpenMVS in a container)
-    app/        Flutter app: guided capture, per-photo metadata, zip export
+    server/     upload + job server (stdlib Python): zip in, GLB out, runs the pipeline
+    app/        Flutter app: guided capture, per-photo metadata, zip export, upload + model download
     flake.nix   dev shells: default (Flutter + Android SDK), `.#emu` (adds emulator + API 35 image)
 
 ## Workflow today
 1. Phone: **New scan**, walk around the subject taking overlapping photos (watch the compass ring and
    the "hold steady" / blur hints), then tap the share icon on the scan to export a zip.
-2. Move the zip to the machine with the image built, then
-   `pipeline/reconstruct.py scan.zip out/ --quality medium --preview`. See `pipeline/README.md`.
+2. Either upload straight from the app: run `server/server.py` on the machine with the pipeline image
+   (`server/README.md`), tap the cloud icon in the app, enter the URL + token, then the upload icon on a scan.
+   The list shows progress; when done, the model icon downloads and shares the GLB.
+3. Or move the zip yourself: `pipeline/reconstruct.py scan.zip out/ --quality medium --preview`
+   (`pipeline/README.md`).
 
 ## App development
     nix develop                       # Flutter 3.50, JDK 17, Android SDK 35-37, NDK 28.2
@@ -26,4 +30,6 @@ Emulator without a phone (cameras are synthetic; no ARCore):
 Verified: pipeline end to end on a public dataset (CPU); app capture + export on an emulator; unit tests for
 compass heading, blur score, session storage and zip export.
 Not verified: any real phone (compass accuracy, camera preview layout, blur threshold calibration, exposure
-lock), GPU path, `medium`/`high` quality. Not built: upload backend, ARCore poses.
+lock), GPU path, `medium`/`high` quality, the app's upload UI against a live server (the client is tested
+against a local fake; the server against the real pipeline with 3 photos). Not built: in-app 3D viewer,
+job pruning, TLS, ARCore poses.

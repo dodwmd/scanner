@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
@@ -7,6 +8,7 @@ import 'package:share_plus/share_plus.dart';
 import 'capture/capture_page.dart';
 import 'capture/export.dart';
 import 'capture/session.dart';
+import 'cloud/client.dart';
 
 void main() => runApp(const ScannerApp());
 
@@ -15,16 +17,22 @@ class ScannerApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => MaterialApp(
-        title: 'Scanner',
-        theme: ThemeData(colorSchemeSeed: const Color(0xFF2E6B5E), useMaterial3: true),
-        home: const ScansPage(),
-      );
+    title: 'Scanner',
+    theme: ThemeData(
+      colorSchemeSeed: const Color(0xFF2E6B5E),
+      useMaterial3: true,
+    ),
+    home: const ScansPage(),
+  );
 }
 
 Future<Directory> sessionsRoot() async {
   final base = await getApplicationDocumentsDirectory();
   return Directory('${base.path}/sessions');
 }
+
+Future<File> settingsFile() async =>
+    File('${(await getApplicationDocumentsDirectory()).path}/settings.json');
 
 class ScansPage extends StatefulWidget {
   const ScansPage({super.key});
@@ -35,22 +43,190 @@ class ScansPage extends StatefulWidget {
 
 class _ScansPageState extends State<ScansPage> {
   List<CaptureSession>? _sessions;
+  CloudSettings _settings = const CloudSettings();
+  final Map<String, JobStatus> _jobs = {}; // by job id
+  final Map<String, double> _uploading = {}; // by session dir, 0..1
+  Timer? _poll;
 
   @override
   void initState() {
     super.initState();
-    _reload();
+    _init();
+    _poll = Timer.periodic(const Duration(seconds: 5), (_) => _refreshJobs());
+  }
+
+  @override
+  void dispose() {
+    _poll?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _init() async {
+    _settings = await CloudSettings.load(await settingsFile());
+    await _reload();
   }
 
   Future<void> _reload() async {
     final s = await CaptureSession.listAll(await sessionsRoot());
     if (mounted) setState(() => _sessions = s);
+    _refreshJobs();
+  }
+
+  bool _refreshing = false;
+
+  /// Polls the server for every uploaded scan that isn't finished yet.
+  Future<void> _refreshJobs() async {
+    if (_refreshing || !_settings.configured) return;
+    _refreshing = true;
+    try {
+      final client = ScannerClient(_settings);
+      for (final s in _sessions ?? <CaptureSession>[]) {
+        final id = s.jobId;
+        if (id == null) continue;
+        final known = _jobs[id];
+        if (known != null && !known.isActive) continue;
+        try {
+          final st = await client.status(id);
+          if (mounted) setState(() => _jobs[id] = st);
+        } on CloudException catch (e) {
+          if (mounted) {
+            setState(
+              () => _jobs[id] = JobStatus(
+                id: id,
+                status: 'failed',
+                error: e.message,
+              ),
+            );
+          }
+        }
+      }
+    } finally {
+      _refreshing = false;
+    }
+  }
+
+  void _snack(String msg) => ScaffoldMessenger.of(context)
+    ..hideCurrentSnackBar()
+    ..showSnackBar(SnackBar(content: Text(msg)));
+
+  Future<void> _editSettings() async {
+    final url = TextEditingController(text: _settings.url);
+    final token = TextEditingController(text: _settings.token);
+    var quality = _settings.quality;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => StatefulBuilder(
+        builder: (c, setD) => AlertDialog(
+          title: const Text('Reconstruction server'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: url,
+                keyboardType: TextInputType.url,
+                decoration: const InputDecoration(
+                  labelText: 'Server URL',
+                  hintText: 'https://scan.example.com',
+                ),
+              ),
+              TextField(
+                controller: token,
+                obscureText: true,
+                decoration: const InputDecoration(labelText: 'Access token'),
+              ),
+              const SizedBox(height: 12),
+              DropdownButtonFormField<String>(
+                initialValue: quality,
+                decoration: const InputDecoration(labelText: 'Quality'),
+                items: const [
+                  DropdownMenuItem(value: 'low', child: Text('Low (fastest)')),
+                  DropdownMenuItem(value: 'medium', child: Text('Medium')),
+                  DropdownMenuItem(
+                    value: 'high',
+                    child: Text('High (slowest)'),
+                  ),
+                ],
+                onChanged: (v) => setD(() => quality = v ?? quality),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(c, false),
+              child: const Text('Cancel'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(c, true),
+              child: const Text('Save'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (ok != true) return;
+    final next = CloudSettings(
+      url: url.text.trim(),
+      token: token.text.trim(),
+      quality: quality,
+    );
+    await next.save(await settingsFile());
+    setState(() => _settings = next);
+    _refreshJobs();
+  }
+
+  Future<void> _upload(CaptureSession s) async {
+    if (!_settings.configured) {
+      await _editSettings();
+      if (!_settings.configured) return;
+    }
+    final key = s.dir.path;
+    setState(() => _uploading[key] = 0);
+    try {
+      final zip = await exportSessionZip(s);
+      final id = await ScannerClient(_settings).upload(
+        zip,
+        onProgress: (p) {
+          if (mounted) setState(() => _uploading[key] = p);
+        },
+      );
+      s.jobId = id;
+      await s.save();
+      _snack('Uploaded. The server is processing it.');
+      await _reload();
+    } on CloudException catch (e) {
+      _snack('Upload failed: ${e.message}');
+    } catch (e) {
+      _snack('Upload failed: $e');
+    } finally {
+      if (mounted) setState(() => _uploading.remove(key));
+    }
+  }
+
+  Future<void> _shareModel(CaptureSession s) async {
+    _snack('Downloading model…');
+    try {
+      final dir = await getTemporaryDirectory();
+      final safe = s.name.replaceAll(RegExp(r'[^A-Za-z0-9._-]+'), '_');
+      final f = await ScannerClient(_settings)
+          .downloadModel(s.jobId!, File('${dir.path}/$safe.glb'));
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).hideCurrentSnackBar();
+      await SharePlus.instance.share(
+        ShareParams(
+          files: [XFile(f.path, mimeType: 'model/gltf-binary')],
+          text: s.name,
+        ),
+      );
+    } on CloudException catch (e) {
+      _snack('Download failed: ${e.message}');
+    }
   }
 
   Future<void> _newScan() async {
     final s = await CaptureSession.create(await sessionsRoot());
     if (!mounted) return;
-    await Navigator.of(context).push(MaterialPageRoute(builder: (_) => CapturePage(session: s)));
+    await Navigator.of(context)
+        .push(MaterialPageRoute(builder: (_) => CapturePage(session: s)));
     _reload();
   }
 
@@ -60,7 +236,9 @@ class _ScansPageState extends State<ScansPage> {
     try {
       final f = await exportSessionZip(s);
       messenger.hideCurrentSnackBar();
-      await SharePlus.instance.share(ShareParams(files: [XFile(f.path)], text: s.name));
+      await SharePlus.instance.share(
+        ShareParams(files: [XFile(f.path)], text: s.name),
+      );
     } catch (e) {
       messenger.hideCurrentSnackBar();
       messenger.showSnackBar(SnackBar(content: Text('Export failed: $e')));
@@ -72,10 +250,18 @@ class _ScansPageState extends State<ScansPage> {
       context: context,
       builder: (c) => AlertDialog(
         title: Text('Delete "${s.name}"?'),
-        content: Text('${s.photos.length} photos will be removed from this phone.'),
+        content: Text(
+          '${s.photos.length} photos will be removed from this phone.',
+        ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
-          TextButton(onPressed: () => Navigator.pop(c, true), child: const Text('Delete')),
+          TextButton(
+            onPressed: () => Navigator.pop(c, false),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(c, true),
+            child: const Text('Delete'),
+          ),
         ],
       ),
     );
@@ -89,7 +275,16 @@ class _ScansPageState extends State<ScansPage> {
   Widget build(BuildContext context) {
     final sessions = _sessions;
     return Scaffold(
-      appBar: AppBar(title: const Text('Scans')),
+      appBar: AppBar(
+        title: const Text('Scans'),
+        actions: [
+          IconButton(
+            tooltip: 'Server settings',
+            icon: const Icon(Icons.cloud_outlined),
+            onPressed: _editSettings,
+          ),
+        ],
+      ),
       floatingActionButton: FloatingActionButton.extended(
         onPressed: _newScan,
         icon: const Icon(Icons.photo_camera),
@@ -98,27 +293,83 @@ class _ScansPageState extends State<ScansPage> {
       body: sessions == null
           ? const Center(child: CircularProgressIndicator())
           : sessions.isEmpty
-              ? const Center(child: Text('No scans yet.\nTap "New scan" and walk around the space.', textAlign: TextAlign.center))
-              : ListView.separated(
-                  itemCount: sessions.length,
-                  separatorBuilder: (_, _) => const Divider(height: 1),
-                  itemBuilder: (_, i) {
-                    final s = sessions[i];
-                    final blurry = s.photos.where((p) => (p.blurScore ?? 999) < 60).length;
-                    return ListTile(
-                      title: Text(s.name),
-                      subtitle: Text('${s.photos.length} photos${blurry > 0 ? ' · $blurry possibly blurry' : ''}'),
-                      trailing: Row(mainAxisSize: MainAxisSize.min, children: [
-                        IconButton(tooltip: 'Export zip', icon: const Icon(Icons.ios_share), onPressed: s.photos.isEmpty ? null : () => _export(s)),
-                        IconButton(tooltip: 'Delete', icon: const Icon(Icons.delete_outline), onPressed: () => _delete(s)),
-                      ]),
-                      onTap: () async {
-                        await Navigator.of(context).push(MaterialPageRoute(builder: (_) => CapturePage(session: s)));
-                        _reload();
-                      },
+          ? const Center(
+              child: Text(
+                'No scans yet.\nTap "New scan" and walk around the space.',
+                textAlign: TextAlign.center,
+              ),
+            )
+          : ListView.separated(
+              itemCount: sessions.length,
+              separatorBuilder: (_, _) => const Divider(height: 1),
+              itemBuilder: (_, i) {
+                final s = sessions[i];
+                final blurry = s.photos
+                    .where((p) => (p.blurScore ?? 999) < 60)
+                    .length;
+                final job = s.jobId == null ? null : _jobs[s.jobId];
+                final up = _uploading[s.dir.path];
+                final photos =
+                    '${s.photos.length} photos${blurry > 0 ? ' · $blurry possibly blurry' : ''}';
+                return ListTile(
+                  title: Text(s.name),
+                  subtitle: Text(
+                    [
+                      photos,
+                      if (up != null)
+                        'Uploading ${(up * 100).round()}%'
+                      else if (job != null)
+                        job.label
+                      else if (s.jobId != null)
+                        'Uploaded',
+                    ].join('\n'),
+                  ),
+                  isThreeLine: up != null || s.jobId != null,
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (job?.status == 'done')
+                        IconButton(
+                          tooltip: 'Share 3D model',
+                          icon: const Icon(Icons.view_in_ar),
+                          onPressed: () => _shareModel(s),
+                        )
+                      else
+                        IconButton(
+                          tooltip: s.jobId == null
+                              ? 'Upload for reconstruction'
+                              : 'Upload again',
+                          icon: const Icon(Icons.cloud_upload_outlined),
+                          onPressed:
+                              s.photos.isEmpty ||
+                                  up != null ||
+                                  (job?.isActive ?? false)
+                              ? null
+                              : () => _upload(s),
+                        ),
+                      IconButton(
+                        tooltip: 'Export zip',
+                        icon: const Icon(Icons.ios_share),
+                        onPressed: s.photos.isEmpty ? null : () => _export(s),
+                      ),
+                      IconButton(
+                        tooltip: 'Delete',
+                        icon: const Icon(Icons.delete_outline),
+                        onPressed: () => _delete(s),
+                      ),
+                    ],
+                  ),
+                  onTap: () async {
+                    await Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => CapturePage(session: s),
+                      ),
                     );
+                    _reload();
                   },
-                ),
+                );
+              },
+            ),
     );
   }
 }
