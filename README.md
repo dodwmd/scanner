@@ -1,0 +1,29 @@
+# scanner
+
+Android app that photographs a space and turns the photos into a 3D model.
+
+    pipeline/   photos (or app-exported zip) -> textured GLB (COLMAP + OpenMVS in a container)
+    app/        Flutter app: guided capture, per-photo metadata, zip export
+    flake.nix   dev shells: default (Flutter + Android SDK), `.#emu` (adds emulator + API 35 image)
+
+## Workflow today
+1. Phone: **New scan**, walk around the subject taking overlapping photos (watch the compass ring and
+   the "hold steady" / blur hints), then tap the share icon on the scan to export a zip.
+2. Move the zip to the machine with the image built, then
+   `pipeline/reconstruct.py scan.zip out/ --quality medium --preview`. See `pipeline/README.md`.
+
+## App development
+    nix develop                       # Flutter 3.50, JDK 17, Android SDK 35-37, NDK 28.2
+    cd app && flutter test && flutter build apk --debug
+
+Emulator without a phone (cameras are synthetic; no ARCore):
+
+    export ANDROID_AVD_HOME=$PWD/.avd
+    nix develop .#emu -c avdmanager create avd -n scanner -k "system-images;android-35;google_apis;x86_64" -d pixel_6
+    nix develop .#emu -c emulator -avd scanner -no-window -no-audio -gpu swiftshader_indirect -camera-back emulated -port 5560
+
+## Status
+Verified: pipeline end to end on a public dataset (CPU); app capture + export on an emulator; unit tests for
+compass heading, blur score, session storage and zip export.
+Not verified: any real phone (compass accuracy, camera preview layout, blur threshold calibration, exposure
+lock), GPU path, `medium`/`high` quality. Not built: upload backend, ARCore poses.

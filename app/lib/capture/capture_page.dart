@@ -1,0 +1,275 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:math' as math;
+
+import 'package:camera/camera.dart';
+import 'package:geolocator/geolocator.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:permission_handler/permission_handler.dart';
+import 'package:sensors_plus/sensors_plus.dart';
+
+import 'orientation.dart';
+import 'quality.dart';
+import 'session.dart';
+
+/// Live capture: preview, shutter, and guidance (steadiness, blur check, compass coverage).
+class CapturePage extends StatefulWidget {
+  const CapturePage({super.key, required this.session});
+  final CaptureSession session;
+
+  @override
+  State<CapturePage> createState() => _CapturePageState();
+}
+
+class _CapturePageState extends State<CapturePage> {
+  CameraController? _cam;
+  String? _error;
+  bool _busy = false;
+  bool _locked = false; // exposure+focus lock: constant exposure helps SfM matching
+  String? _lastMsg;
+  bool _lastBad = false;
+
+  final _coverage = HeadingCoverage();
+  List<double>? _accel, _mag;
+  double? _heading;
+  double _gyroMag = 0; // rad/s
+  Position? _pos;
+  final _subs = <StreamSubscription>[];
+
+  CaptureSession get s => widget.session;
+
+  @override
+  void initState() {
+    super.initState();
+    for (final p in s.photos) {
+      if (p.heading != null) _coverage.add(p.heading!);
+    }
+    _init();
+  }
+
+  Future<void> _init() async {
+    final cam = await Permission.camera.request();
+    if (!cam.isGranted) {
+      setState(() => _error = 'Camera permission is required to scan.');
+      return;
+    }
+    // Location is optional: it only gives the reconstruction a rough position prior.
+    if ((await Permission.locationWhenInUse.request()).isGranted) _startLocation();
+
+    final cams = await availableCameras();
+    final back = cams.where((c) => c.lensDirection == CameraLensDirection.back);
+    if (back.isEmpty) {
+      setState(() => _error = 'No back camera found.');
+      return;
+    }
+    final c = CameraController(back.first, ResolutionPreset.max, enableAudio: false, imageFormatGroup: ImageFormatGroup.jpeg);
+    try {
+      await c.initialize();
+      await c.setFlashMode(FlashMode.off);
+    } on CameraException catch (e) {
+      setState(() => _error = 'Camera error: ${e.description ?? e.code}');
+      return;
+    }
+    if (!mounted) return c.dispose();
+    setState(() => _cam = c);
+
+    _subs.add(accelerometerEventStream(samplingPeriod: SensorInterval.uiInterval).listen((e) {
+      _accel = [e.x, e.y, e.z];
+      _updateHeading();
+    }));
+    _subs.add(magnetometerEventStream(samplingPeriod: SensorInterval.uiInterval).listen((e) {
+      _mag = [e.x, e.y, e.z];
+      _updateHeading();
+    }));
+    _subs.add(gyroscopeEventStream(samplingPeriod: SensorInterval.uiInterval).listen((e) {
+      final m = math.sqrt(e.x * e.x + e.y * e.y + e.z * e.z);
+      _gyroMag = _gyroMag * 0.7 + m * 0.3; // smooth
+      if (mounted) setState(() {});
+    }));
+  }
+
+  void _startLocation() {
+    _subs.add(Geolocator.getPositionStream(locationSettings: const LocationSettings(accuracy: LocationAccuracy.high))
+        .listen((p) => _pos = p, onError: (_) {}));
+  }
+
+  void _updateHeading() {
+    if (_accel != null && _mag != null) _heading = cameraHeadingDegrees(_accel!, _mag!);
+  }
+
+  Future<void> _toggleLock() async {
+    final c = _cam;
+    if (c == null) return;
+    try {
+      await c.setExposureMode(_locked ? ExposureMode.auto : ExposureMode.locked);
+      await c.setFocusMode(_locked ? FocusMode.auto : FocusMode.locked);
+      setState(() => _locked = !_locked);
+    } on CameraException catch (e) {
+      _toast('Lock not supported on this camera (${e.code})');
+    }
+  }
+
+  Future<void> _shoot() async {
+    final c = _cam;
+    if (c == null || _busy || !c.value.isInitialized) return;
+    setState(() => _busy = true);
+    try {
+      final heading = _heading; // sample at the moment of capture
+      final pos = _pos;
+      final shot = await c.takePicture();
+      final bytes = await shot.readAsBytes();
+      final name = s.nextFileName();
+      await File(shot.path).copy('${s.imagesDir.path}/$name');
+      try {
+        await File(shot.path).delete(); // camera plugin leaves a temp copy
+      } catch (_) {}
+      final q = await scoreJpeg(bytes);
+      s.photos.add(PhotoMeta(
+        file: 'images/$name',
+        time: DateTime.now(),
+        lat: pos?.latitude,
+        lon: pos?.longitude,
+        alt: pos?.altitude,
+        gpsAccuracy: pos?.accuracy,
+        heading: heading,
+        blurScore: q.score,
+        width: q.width,
+        height: q.height,
+      ));
+      if (heading != null) _coverage.add(heading);
+      await s.save();
+      _lastBad = q.isBlurry;
+      _lastMsg = q.isBlurry ? 'Possibly blurry (${q.score.toStringAsFixed(0)}) – retake if you can' : null;
+    } on CameraException catch (e) {
+      _toast('Capture failed: ${e.description ?? e.code}');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  void _toast(String m) => ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(m)));
+
+  @override
+  void dispose() {
+    for (final sub in _subs) {
+      sub.cancel();
+    }
+    _cam?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cam = _cam;
+    final moving = _gyroMag > 0.6;
+    return Scaffold(
+      backgroundColor: Colors.black,
+      appBar: AppBar(
+        title: Text('${s.photos.length} photos'),
+        actions: [
+          IconButton(
+            tooltip: _locked ? 'Unlock exposure & focus' : 'Lock exposure & focus',
+            icon: Icon(_locked ? Icons.lock : Icons.lock_open),
+            onPressed: cam == null ? null : _toggleLock,
+          ),
+        ],
+      ),
+      body: _error != null
+          ? Center(child: Padding(padding: const EdgeInsets.all(24), child: Text(_error!, style: const TextStyle(color: Colors.white), textAlign: TextAlign.center)))
+          : cam == null
+              ? const Center(child: CircularProgressIndicator())
+              : Column(children: [
+                  Expanded(
+                    child: Stack(alignment: Alignment.center, children: [
+                      Center(child: CameraPreview(cam)),
+                      Positioned(top: 12, child: _Hud(moving: moving, msg: _lastMsg, bad: _lastBad, heading: _heading)),
+                      Positioned(right: 12, bottom: 12, child: _CoverageRing(coverage: _coverage, heading: _heading)),
+                    ]),
+                  ),
+                  Container(
+                    color: Colors.black,
+                    padding: const EdgeInsets.symmetric(vertical: 16),
+                    child: Center(
+                      child: GestureDetector(
+                        onTap: _shoot,
+                        child: Container(
+                          width: 72,
+                          height: 72,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: _busy ? Colors.grey : (moving ? Colors.orange : Colors.white),
+                            border: Border.all(color: Colors.white54, width: 4),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ]),
+    );
+  }
+}
+
+class _Hud extends StatelessWidget {
+  const _Hud({required this.moving, required this.msg, required this.bad, required this.heading});
+  final bool moving, bad;
+  final String? msg;
+  final double? heading;
+
+  @override
+  Widget build(BuildContext context) {
+    final lines = <String>[
+      if (moving) 'Hold steady',
+      ?msg,
+      if (heading == null) 'No compass yet – coverage ring is off',
+    ];
+    if (lines.isEmpty) return const SizedBox.shrink();
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      decoration: BoxDecoration(color: (bad || moving) ? Colors.orange.withValues(alpha: 0.9) : Colors.black54, borderRadius: BorderRadius.circular(8)),
+      child: Text(lines.join('\n'), textAlign: TextAlign.center, style: const TextStyle(color: Colors.white)),
+    );
+  }
+}
+
+/// Ring of compass sectors: filled = photographed, needle = where the camera points now.
+class _CoverageRing extends StatelessWidget {
+  const _CoverageRing({required this.coverage, required this.heading});
+  final HeadingCoverage coverage;
+  final double? heading;
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+        width: 84,
+        height: 84,
+        child: CustomPaint(painter: _RingPainter(coverage, heading)),
+      );
+}
+
+class _RingPainter extends CustomPainter {
+  _RingPainter(this.cov, this.heading);
+  final HeadingCoverage cov;
+  final double? heading;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final c = size.center(Offset.zero);
+    final r = size.width / 2 - 6;
+    canvas.drawCircle(c, r + 6, Paint()..color = Colors.black45);
+    final step = 2 * math.pi / cov.bins;
+    for (var i = 0; i < cov.bins; i++) {
+      final paint = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 8
+        ..color = cov.count(i) > 0 ? Colors.greenAccent : Colors.white24;
+      // sector 0 is centred on north (up)
+      canvas.drawArc(Rect.fromCircle(center: c, radius: r), -math.pi / 2 + i * step - step / 2 + 0.03, step - 0.06, false, paint);
+    }
+    if (heading != null) {
+      final a = heading! * math.pi / 180 - math.pi / 2;
+      canvas.drawLine(c, c + Offset(math.cos(a), math.sin(a)) * (r - 8), Paint()..color = Colors.white..strokeWidth = 3);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_RingPainter o) => true;
+}

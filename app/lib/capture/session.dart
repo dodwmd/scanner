@@ -1,0 +1,113 @@
+import 'dart:convert';
+import 'dart:io';
+
+/// Metadata stored for every captured photo. The reconstruction pipeline can use
+/// GPS/heading as weak priors; blurScore lets the server (or user) drop bad frames.
+class PhotoMeta {
+  PhotoMeta({
+    required this.file,
+    required this.time,
+    this.lat,
+    this.lon,
+    this.alt,
+    this.gpsAccuracy,
+    this.heading,
+    this.blurScore,
+    this.width,
+    this.height,
+  });
+
+  final String file; // relative to session dir, e.g. images/IMG_0001.jpg
+  final DateTime time;
+  final double? lat, lon, alt, gpsAccuracy;
+  final double? heading; // camera azimuth, degrees clockwise from magnetic north
+  final double? blurScore; // Laplacian variance at ~512px; higher = sharper
+  final int? width, height;
+
+  Map<String, dynamic> toJson() => {
+        'file': file,
+        'time': time.toUtc().toIso8601String(),
+        'lat': lat,
+        'lon': lon,
+        'alt': alt,
+        'gps_accuracy': gpsAccuracy,
+        'heading': heading,
+        'blur_score': blurScore,
+        'width': width,
+        'height': height,
+      };
+
+  factory PhotoMeta.fromJson(Map<String, dynamic> j) => PhotoMeta(
+        file: j['file'] as String,
+        time: DateTime.parse(j['time'] as String),
+        lat: (j['lat'] as num?)?.toDouble(),
+        lon: (j['lon'] as num?)?.toDouble(),
+        alt: (j['alt'] as num?)?.toDouble(),
+        gpsAccuracy: (j['gps_accuracy'] as num?)?.toDouble(),
+        heading: (j['heading'] as num?)?.toDouble(),
+        blurScore: (j['blur_score'] as num?)?.toDouble(),
+        width: j['width'] as int?,
+        height: j['height'] as int?,
+      );
+}
+
+/// One scan = one directory: images/ plus session.json.
+class CaptureSession {
+  CaptureSession({required this.dir, required this.name, DateTime? created, List<PhotoMeta>? photos})
+      : created = created ?? DateTime.now(),
+        photos = photos ?? [];
+
+  final Directory dir;
+  String name;
+  final DateTime created;
+  final List<PhotoMeta> photos;
+
+  Directory get imagesDir => Directory('${dir.path}/images');
+  File get _jsonFile => File('${dir.path}/session.json');
+
+  static Future<CaptureSession> create(Directory root, {String? name}) async {
+    final now = DateTime.now();
+    final id = now.toIso8601String().replaceAll(RegExp(r'[:.]'), '-');
+    final s = CaptureSession(dir: Directory('${root.path}/$id'), name: name ?? 'Scan $id', created: now);
+    await s.imagesDir.create(recursive: true);
+    await s.save();
+    return s;
+  }
+
+  /// Next sequential filename, e.g. IMG_0007.jpg (sorted order == capture order,
+  /// which the pipeline's sequential matcher relies on).
+  String nextFileName() => 'IMG_${(photos.length + 1).toString().padLeft(4, '0')}.jpg';
+
+  Future<void> save() => _jsonFile.writeAsString(
+      const JsonEncoder.withIndent(' ').convert({
+        'version': 1,
+        'name': name,
+        'created': created.toUtc().toIso8601String(),
+        'photos': photos.map((p) => p.toJson()).toList(),
+      }));
+
+  static Future<CaptureSession?> load(Directory dir) async {
+    final f = File('${dir.path}/session.json');
+    if (!await f.exists()) return null;
+    final j = jsonDecode(await f.readAsString()) as Map<String, dynamic>;
+    return CaptureSession(
+      dir: dir,
+      name: j['name'] as String,
+      created: DateTime.parse(j['created'] as String),
+      photos: (j['photos'] as List).map((e) => PhotoMeta.fromJson(e as Map<String, dynamic>)).toList(),
+    );
+  }
+
+  static Future<List<CaptureSession>> listAll(Directory root) async {
+    if (!await root.exists()) return [];
+    final out = <CaptureSession>[];
+    await for (final e in root.list()) {
+      if (e is Directory) {
+        final s = await load(e);
+        if (s != null) out.add(s);
+      }
+    }
+    out.sort((a, b) => b.created.compareTo(a.created));
+    return out;
+  }
+}
