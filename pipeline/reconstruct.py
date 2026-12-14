@@ -1,0 +1,283 @@
+#!/usr/bin/env python3
+"""Offline photo-folder -> textured mesh pipeline (COLMAP SfM + OpenMVS).
+
+Usage:
+  reconstruct.py PHOTOS_DIR_OR_SCAN_ZIP WORK_DIR [--quality low|medium|high] [--matcher auto|exhaustive|sequential]
+                 [--gpu/--no-gpu] [--skip-blur-filter] [--from-stage STAGE]
+
+Stages (resumable; each skipped if its output exists unless --from-stage forces it):
+  filter -> features -> match -> sparse -> undistort -> mvs_convert -> dense -> mesh -> clean -> texture
+
+Each tool runs natively if on PATH, otherwise in Docker (image set by SCANNER_IMAGE,
+default 'scanner-pipeline', built from pipeline/Dockerfile).
+"""
+import argparse, os, shutil, subprocess, sys, json, time
+from pathlib import Path
+
+STAGES = ["filter", "features", "match", "sparse", "undistort",
+          "mvs_convert", "dense", "mesh", "clean", "texture"]
+IMG_EXT = {".jpg", ".jpeg", ".png", ".tif", ".tiff"}
+IMAGE = os.environ.get("SCANNER_IMAGE", "scanner-pipeline")
+
+# quality -> SIFT max image size, OpenMVS resolution-level, target mesh faces, texture size
+QUALITY = {
+    "low":    dict(max_size=1600, res_level=2, faces=100_000, tex=4096),
+    "medium": dict(max_size=2400, res_level=1, faces=200_000, tex=4096),
+    "high":   dict(max_size=3200, res_level=0, faces=500_000, tex=8192),
+}
+
+
+def log(msg):
+    print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
+
+
+_ROOTLESS = None
+
+
+def rootless_podman():
+    """True if `docker` is rootless podman (needs --userns=keep-id for bind-mount writes)."""
+    global _ROOTLESS
+    if _ROOTLESS is None:
+        r = subprocess.run(["docker", "info", "--format", "{{.Host.Security.Rootless}}"],
+                           capture_output=True, text=True)
+        _ROOTLESS = r.returncode == 0 and r.stdout.strip() == "true"
+    return _ROOTLESS
+
+
+def run(tool, args, mounts, gpu, force_docker=False):
+    """Run `tool args` natively, or in Docker with `mounts` (host paths bound at same path)."""
+    args = [str(a) for a in args]
+    if shutil.which(tool) and not force_docker:
+        cmd = [tool, *args]
+    else:
+        if not shutil.which("docker"):
+            sys.exit(f"'{tool}' not found and docker unavailable. Install it or build the image.")
+        cmd = ["docker", "run", "--rm", "-u", f"{os.getuid()}:{os.getgid()}"]
+        if rootless_podman():
+            cmd.append("--userns=keep-id")  # else mounted dirs are unwritable
+        if gpu:
+            cmd += ["--gpus", "all"]
+        for m in sorted({str(Path(m).resolve()) for m in mounts}):
+            cmd += ["-v", f"{m}:{m}"]
+        cmd += [IMAGE, tool, *args]
+    log("$ " + " ".join(cmd))
+    r = subprocess.run(cmd)
+    if r.returncode != 0:
+        sys.exit(f"\nFAILED: {tool} exited with code {r.returncode}. Fix the cause (see tool output above; "
+                 f"OpenMVS logs are in <work>/mvs/*.log) and re-run: finished stages are skipped.")
+
+
+def blur_score(path):
+    import cv2
+    img = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
+    if img is None:
+        return 0.0
+    # downscale so score is comparable across resolutions
+    h, w = img.shape
+    s = 1024 / max(h, w)
+    if s < 1:
+        img = cv2.resize(img, None, fx=s, fy=s, interpolation=cv2.INTER_AREA)
+    return cv2.Laplacian(img, cv2.CV_64F).var()
+
+
+def extract_scan_zip(zip_path, dest):
+    """Extract an app-exported scan zip into dest. Rejects path traversal (zip-slip)."""
+    import zipfile
+    dest = Path(dest).resolve()
+    with zipfile.ZipFile(zip_path) as z:
+        for info in z.infolist():
+            target = (dest / info.filename).resolve()
+            if dest != target and dest not in target.parents:
+                sys.exit(f"unsafe path in zip: {info.filename}")
+        z.extractall(dest)
+    return dest
+
+
+def load_session(photos):
+    """session.json written by the Android app, next to or one level above the images dir."""
+    for cand in (photos / "session.json", photos.parent / "session.json"):
+        if cand.exists():
+            try:
+                return json.loads(cand.read_text())
+            except (OSError, ValueError) as e:
+                log(f"ignoring unreadable {cand}: {e}")
+    return None
+
+
+def stage_filter(photos, work, skip):
+    out = work / "images"
+    out.mkdir(parents=True, exist_ok=True)
+    files = sorted(p for p in photos.iterdir() if p.suffix.lower() in IMG_EXT)
+    if not files:
+        sys.exit(f"No images found in {photos}")
+    try:
+        import cv2  # noqa: F401
+        have_cv = not skip
+    except ImportError:
+        have_cv = False
+        if not skip:
+            log("opencv not installed; skipping blur filter (pip install opencv-python-headless)")
+    scores = {}
+    source = None
+    session = None if skip else load_session(photos)
+    if session:
+        by_name = {Path(ph["file"]).name: ph.get("blur_score") for ph in session.get("photos", [])}
+        if all(by_name.get(p.name) is not None for p in files):
+            scores = {p.name: by_name[p.name] for p in files}
+            source = "app session.json"
+    if not scores and have_cv:
+        scores = {p.name: blur_score(p) for p in files}
+        source = "opencv"
+    thresh = None
+    if scores:
+        vals = sorted(scores.values())
+        # reject images far blurrier than the set's median (relative threshold)
+        thresh = vals[len(vals) // 2] * 0.25
+        log(f"blur filter using {source}: median={vals[len(vals) // 2]:.1f}, reject < {thresh:.1f}")
+    kept = rejected = 0
+    for p in files:
+        if thresh is not None and scores[p.name] < thresh:
+            rejected += 1
+            continue
+        dst = out / p.name
+        if not dst.exists():
+            try:
+                os.symlink(p.resolve(), dst)
+            except OSError:
+                shutil.copy2(p, dst)
+        kept += 1
+    (work / "filter_report.json").write_text(json.dumps(
+        {"kept": kept, "rejected_blurry": rejected, "scores": scores}, indent=1))
+    log(f"filter: kept {kept}, rejected {rejected} blurry of {len(files)}")
+    if kept < 10:
+        log("WARNING: fewer than 10 usable images; reconstruction will likely fail")
+    return kept
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("photos", type=Path)
+    ap.add_argument("work", type=Path)
+    ap.add_argument("--quality", choices=QUALITY, default="medium")
+    ap.add_argument("--matcher", choices=["auto", "exhaustive", "sequential"], default="auto")
+    ap.add_argument("--gpu", action=argparse.BooleanOptionalAction, default=shutil.which("nvidia-smi") is not None)
+    ap.add_argument("--skip-blur-filter", action="store_true")
+    ap.add_argument("--spurious", type=float, default=20,
+                    help="ReconstructMesh --remove-spurious factor (floater/long-edge removal)")
+    ap.add_argument("--min-component", type=float, default=0.02,
+                    help="clean stage: drop mesh components smaller than this fraction of all faces")
+    ap.add_argument("--preview", action="store_true", help="also render preview.png (needs the Docker image)")
+    ap.add_argument("--from-stage", choices=STAGES, help="force re-run from this stage onward")
+    a = ap.parse_args()
+
+    photos, work = a.photos.resolve(), a.work.resolve()
+    work.mkdir(parents=True, exist_ok=True)
+    if photos.is_file() and photos.suffix.lower() == ".zip":
+        scan = work / "scan"
+        if not scan.exists():
+            log(f"extracting {photos.name}")
+            extract_scan_zip(photos, scan)
+        photos = scan / "images" if (scan / "images").is_dir() else scan
+    q = QUALITY[a.quality]
+    mounts = [photos, work]
+    gpu = a.gpu
+    log(f"quality={a.quality} gpu={gpu} work={work}")
+
+    images = work / "images"
+    db = work / "database.db"
+    sparse = work / "sparse"
+    dense = work / "undistorted"
+    mvs = work / "mvs"
+    force_from = STAGES.index(a.from_stage) if a.from_stage else len(STAGES)
+
+    def needed(stage, marker):
+        return STAGES.index(stage) >= force_from or not marker.exists()
+
+    n_images = None
+    if needed("filter", images):
+        n_images = stage_filter(photos, work, a.skip_blur_filter)
+    else:
+        n_images = len(list(images.iterdir()))
+
+    matcher = a.matcher
+    if matcher == "auto":
+        # exhaustive is O(n^2); fall back to sequential for big capture sets
+        matcher = "exhaustive" if n_images <= 300 else "sequential"
+    log(f"{n_images} images, matcher={matcher}")
+
+    if needed("features", db):
+        if db.exists():
+            db.unlink()
+        run("colmap", ["feature_extractor", "--database_path", db, "--image_path", images,
+                       "--ImageReader.single_camera", "1",
+                       "--ImageReader.camera_model", "OPENCV",
+                       "--SiftExtraction.max_image_size", q["max_size"],
+                       "--SiftExtraction.use_gpu", int(gpu)], mounts, gpu)
+
+    matched = work / ".matched"
+    if needed("match", matched):
+        run("colmap", [f"{matcher}_matcher", "--database_path", db,
+                       "--SiftMatching.use_gpu", int(gpu)], mounts, gpu)
+        matched.touch()
+
+    model = sparse / "0"
+    if needed("sparse", model):
+        shutil.rmtree(sparse, ignore_errors=True)
+        sparse.mkdir(parents=True)
+        run("colmap", ["mapper", "--database_path", db, "--image_path", images,
+                       "--output_path", sparse], mounts, gpu)
+        if not model.exists():
+            sys.exit("SfM failed: no model produced. Check overlap/coverage (see README).")
+        models = sorted(d for d in sparse.iterdir() if d.is_dir())
+        if len(models) > 1:
+            log(f"WARNING: SfM produced {len(models)} disconnected models; using model 0. "
+                "Poor overlap between capture sections is the usual cause.")
+
+    if needed("undistort", dense / "images"):
+        run("colmap", ["image_undistorter", "--image_path", images, "--input_path", model,
+                       "--output_path", dense, "--output_type", "COLMAP"], mounts, gpu)
+
+    scene = mvs / "scene.mvs"
+    if needed("mvs_convert", scene):
+        mvs.mkdir(exist_ok=True)
+        run("InterfaceCOLMAP", ["-i", dense, "-o", scene, "--image-folder", dense / "images",
+                                "-w", mvs], mounts, gpu)
+
+    dense_mvs = mvs / "scene_dense.mvs"
+    if needed("dense", dense_mvs):
+        run("DensifyPointCloud", [scene, "-w", mvs, "--resolution-level", q["res_level"],
+                                  "--number-views", 4], mounts, gpu)
+
+    mesh_ply = mvs / "scene_dense_mesh.ply"
+    if needed("mesh", mesh_ply):
+        run("ReconstructMesh", [dense_mvs, "-w", mvs, "--target-face-num", q["faces"],
+                                           "--remove-spurious", a.spurious], mounts, gpu)
+
+    mesh_clean = mvs / "scene_dense_mesh_clean.ply"
+    if needed("clean", mesh_clean):
+        run("python3", ["/opt/mesh/clean_mesh.py", mesh_ply, mesh_clean, a.min_component],
+            mounts, gpu, force_docker=True)
+
+    out_glb = work / "model.glb"
+    if needed("texture", out_glb):
+        run("TextureMesh", [dense_mvs, "-m", mesh_clean, "-w", mvs, "--export-type", "glb",
+                            "--max-texture-size", q["tex"], "--export-texture-lossless", 0,
+                            "-o", out_glb], mounts, gpu)
+
+    if out_glb.exists() and a.preview:
+        run("python3", ["/opt/mesh/render_preview.py", out_glb, work / "preview.png"], mounts, gpu, force_docker=True)
+
+    if out_glb.exists():
+        log(f"DONE: {out_glb} ({out_glb.stat().st_size/1e6:.1f} MB)")
+    else:
+        # some OpenMVS builds write next to the .mvs instead of honouring -o
+        cands = list(mvs.glob("*texture*.glb")) + list(mvs.glob("*.glb"))
+        if cands:
+            shutil.copy2(cands[0], out_glb)
+            log(f"DONE: {out_glb}")
+        else:
+            sys.exit(f"texture stage finished but no .glb found; check {mvs}")
+
+
+if __name__ == "__main__":
+    main()
