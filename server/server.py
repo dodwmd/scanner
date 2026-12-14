@@ -1,0 +1,264 @@
+#!/usr/bin/env python3
+"""Scan upload + reconstruction job server. Standard library only.
+
+  POST /jobs?quality=low|medium|high   body: scan zip (from the app)  -> 202 {"id": ...}
+  GET  /jobs                           -> list of jobs
+  GET  /jobs/<id>                      -> {"status": queued|running|done|failed, "stage", "error", ...}
+  GET  /jobs/<id>/model.glb            -> the textured mesh (once done)
+  GET  /jobs/<id>/preview.png          -> preview render (if produced)
+  GET  /jobs/<id>/log                  -> pipeline output (text)
+  GET  /health
+
+Auth: if SCANNER_TOKEN is set, every route except /health needs
+`Authorization: Bearer <token>`.
+
+Env: SCANNER_DATA (default ./data), SCANNER_MAX_UPLOAD_MB (default 2048),
+SCANNER_PIPELINE (default ../pipeline/reconstruct.py), SCANNER_PORT (8080),
+SCANNER_HOST (127.0.0.1; use 0.0.0.0 behind a TLS proxy).
+Jobs run one at a time; state lives in <data>/<id>/job.json and survives restarts.
+"""
+import hmac, json, os, queue, re, secrets, shutil, subprocess, sys, threading, time, zipfile
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlparse, parse_qs
+
+QUALITIES = ("low", "medium", "high")
+ID_RE = re.compile(r"^[0-9a-f]{16}$")
+STAGE_RE = re.compile(r"\] \$ (?:\S*/)?(\S+)(?: (\S+))?")
+
+
+class Store:
+    """Job state on disk plus a single-worker queue."""
+
+    def __init__(self, data: Path, pipeline: Path):
+        self.data, self.pipeline = data, pipeline
+        self.data.mkdir(parents=True, exist_ok=True)
+        self.q = queue.Queue()
+        self.lock = threading.Lock()
+        self._recover()
+        threading.Thread(target=self._worker, daemon=True).start()
+
+    def dir(self, jid): return self.data / jid
+
+    def read(self, jid):
+        try:
+            return json.loads((self.dir(jid) / "job.json").read_text())
+        except (OSError, ValueError):
+            return None
+
+    def write(self, jid, **changes):
+        with self.lock:
+            job = self.read(jid) or {"id": jid}
+            job.update(changes)
+            tmp = self.dir(jid) / "job.json.tmp"
+            tmp.write_text(json.dumps(job))
+            tmp.replace(self.dir(jid) / "job.json")
+            return job
+
+    def list(self):
+        jobs = [j for d in self.data.iterdir() if ID_RE.match(d.name) and (j := self.read(d.name))]
+        return sorted(jobs, key=lambda j: j.get("created", 0), reverse=True)
+
+    def _recover(self):
+        for j in sorted(self.list(), key=lambda j: j.get("created", 0)):
+            if j["status"] == "running":
+                self.write(j["id"], status="queued")  # interrupted: resume (finished stages are skipped)
+                j["status"] = "queued"
+            if j["status"] == "queued":
+                self.q.put(j["id"])
+
+    def new_job(self, quality):
+        jid = secrets.token_hex(8)
+        self.dir(jid).mkdir(parents=True)
+        self.write(jid, status="uploading", quality=quality, created=time.time(), stage=None, error=None)
+        return jid
+
+    def enqueue(self, jid):
+        self.write(jid, status="queued")
+        self.q.put(jid)
+
+    def _worker(self):
+        while True:
+            jid = self.q.get()
+            try:
+                self._run(jid)
+            except Exception as e:  # never let the worker die
+                self.write(jid, status="failed", error=f"internal error: {e}")
+
+    def _run(self, jid):
+        job = self.read(jid)
+        if not job:
+            return
+        d = self.dir(jid)
+        self.write(jid, status="running", started=time.time(), error=None)
+        cmd = [sys.executable, str(self.pipeline), str(d / "scan.zip"), str(d / "work"),
+               "--quality", job["quality"], "--preview"]
+        with open(d / "log.txt", "ab") as log:
+            p = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT)
+            while p.poll() is None:
+                self.write(jid, stage=self._stage(d / "log.txt"))
+                time.sleep(2)
+        model = d / "work" / "model.glb"
+        if p.returncode == 0 and model.exists():
+            self.write(jid, status="done", finished=time.time(), stage="done",
+                       size=model.stat().st_size, has_preview=(d / "work" / "preview.png").exists())
+            shutil.rmtree(d / "work" / "mvs", ignore_errors=True)  # big intermediates
+        else:
+            self.write(jid, status="failed", finished=time.time(), error=self._error(d / "log.txt", p.returncode))
+
+    @staticmethod
+    def _tail(path, n=4096):
+        try:
+            with open(path, "rb") as f:
+                f.seek(0, 2)
+                f.seek(max(0, f.tell() - n))
+                return f.read().decode("utf-8", "replace")
+        except OSError:
+            return ""
+
+    def _stage(self, log):
+        last = None
+        for m in STAGE_RE.finditer(self._tail(log)):
+            last = " ".join(x for x in m.groups() if x and not x.startswith("-"))
+        return last
+
+    def _error(self, log, code):
+        for line in reversed(self._tail(log).splitlines()):
+            if line.strip():
+                return f"exit {code}: {line.strip()[:500]}"
+        return f"exit {code}"
+
+
+def check_zip(path: Path):
+    """Return an error string if this isn't a usable scan zip, else None."""
+    try:
+        with zipfile.ZipFile(path) as z:
+            names = z.namelist()
+    except zipfile.BadZipFile:
+        return "not a valid zip file"
+    if not any(n.lower().endswith((".jpg", ".jpeg", ".png")) for n in names):
+        return "zip contains no images"
+    return None
+
+
+class Handler(BaseHTTPRequestHandler):
+    store: Store = None
+    token = None
+    max_upload = 2 << 30
+    server_version = "scanner/1"
+
+    def log_message(self, fmt, *args):
+        sys.stderr.write("%s %s\n" % (self.address_string(), fmt % args))
+
+    def _json(self, code, obj):
+        body = json.dumps(obj).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _authed(self):
+        if not self.token:
+            return True
+        got = self.headers.get("Authorization", "")
+        return hmac.compare_digest(got.encode(), f"Bearer {self.token}".encode())
+
+    def _file(self, path: Path, ctype):
+        if not path.is_file():
+            return self._json(404, {"error": "not found"})
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(path.stat().st_size))
+        self.end_headers()
+        with open(path, "rb") as f:
+            shutil.copyfileobj(f, self.wfile)
+
+    def _public(self, j):
+        return {k: v for k, v in j.items() if k != "path"}
+
+    def do_GET(self):
+        url = urlparse(self.path)
+        parts = [p for p in url.path.split("/") if p]
+        if parts == ["health"]:
+            return self._json(200, {"ok": True})
+        if not self._authed():
+            return self._json(401, {"error": "unauthorized"})
+        if parts == ["jobs"]:
+            return self._json(200, [self._public(j) for j in self.store.list()])
+        if len(parts) >= 2 and parts[0] == "jobs" and ID_RE.match(parts[1]):
+            job = self.store.read(parts[1])
+            if not job:
+                return self._json(404, {"error": "no such job"})
+            d = self.store.dir(parts[1])
+            if len(parts) == 2:
+                return self._json(200, self._public(job))
+            if len(parts) == 3:
+                if parts[2] == "model.glb":
+                    if job["status"] != "done":
+                        return self._json(409, {"error": f"job is {job['status']}"})
+                    return self._file(d / "work" / "model.glb", "model/gltf-binary")
+                if parts[2] == "preview.png":
+                    return self._file(d / "work" / "preview.png", "image/png")
+                if parts[2] == "log":
+                    return self._file(d / "log.txt", "text/plain; charset=utf-8")
+        self._json(404, {"error": "not found"})
+
+    def do_POST(self):
+        url = urlparse(self.path)
+        if url.path.rstrip("/") != "/jobs":
+            return self._json(404, {"error": "not found"})
+        if not self._authed():
+            return self._json(401, {"error": "unauthorized"})
+        quality = parse_qs(url.query).get("quality", ["medium"])[0]
+        if quality not in QUALITIES:
+            return self._json(400, {"error": f"quality must be one of {QUALITIES}"})
+        try:
+            length = int(self.headers.get("Content-Length", ""))
+        except ValueError:
+            return self._json(411, {"error": "Content-Length required"})
+        if length <= 0 or length > self.max_upload:
+            return self._json(413, {"error": f"upload must be 1..{self.max_upload} bytes"})
+        jid = self.store.new_job(quality)
+        dest = self.store.dir(jid) / "scan.zip"
+        try:
+            left = length
+            with open(dest, "wb") as f:
+                while left:
+                    chunk = self.rfile.read(min(1 << 20, left))
+                    if not chunk:
+                        raise ConnectionError("upload ended early")
+                    f.write(chunk)
+                    left -= len(chunk)
+            err = check_zip(dest)
+        except (ConnectionError, OSError) as e:
+            err = f"upload failed: {e}"
+        if err:
+            shutil.rmtree(self.store.dir(jid), ignore_errors=True)
+            return self._json(400, {"error": err})
+        self.store.enqueue(jid)
+        self._json(202, {"id": jid})
+
+
+def make_server(host, port, data, pipeline, token=None, max_upload=2 << 30):
+    handler = type("H", (Handler,), {"store": Store(Path(data), Path(pipeline)),
+                                      "token": token, "max_upload": max_upload})
+    return ThreadingHTTPServer((host, port), handler)
+
+
+def main():
+    here = Path(__file__).resolve().parent
+    srv = make_server(
+        os.environ.get("SCANNER_HOST", "127.0.0.1"), int(os.environ.get("SCANNER_PORT", "8080")),
+        os.environ.get("SCANNER_DATA", here / "data"),
+        os.environ.get("SCANNER_PIPELINE", here.parent / "pipeline" / "reconstruct.py"),
+        os.environ.get("SCANNER_TOKEN") or None,
+        int(float(os.environ.get("SCANNER_MAX_UPLOAD_MB", "2048")) * (1 << 20)))
+    if not os.environ.get("SCANNER_TOKEN"):
+        print("WARNING: SCANNER_TOKEN not set; the API is unauthenticated", file=sys.stderr)
+    print(f"listening on {srv.server_address[0]}:{srv.server_address[1]}", file=sys.stderr)
+    srv.serve_forever()
+
+
+if __name__ == "__main__":
+    main()
