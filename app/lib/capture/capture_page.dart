@@ -6,8 +6,11 @@ import 'package:camera/camera.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:permission_handler/permission_handler.dart';
+import 'package:flutter/services.dart';
 import 'package:sensors_plus/sensors_plus.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
 
+import 'auto.dart';
 import 'orientation.dart';
 import 'quality.dart';
 import 'session.dart';
@@ -35,6 +38,11 @@ class _CapturePageState extends State<CapturePage> {
   double _gyroMag = 0; // rad/s
   Position? _pos;
   final _subs = <StreamSubscription>[];
+
+  // Auto-capture: a ticker asks the AutoShutter whether to fire.
+  final _shutter = AutoShutter();
+  Timer? _autoTimer;
+  bool get _auto => _autoTimer != null;
 
   CaptureSession get s => widget.session;
 
@@ -75,6 +83,7 @@ class _CapturePageState extends State<CapturePage> {
 
     _subs.add(accelerometerEventStream(samplingPeriod: SensorInterval.uiInterval).listen((e) {
       _accel = [e.x, e.y, e.z];
+      _shutter.addAccel(e.x, e.y, e.z);
       _updateHeading();
     }));
     _subs.add(magnetometerEventStream(samplingPeriod: SensorInterval.uiInterval).listen((e) {
@@ -106,6 +115,28 @@ class _CapturePageState extends State<CapturePage> {
       setState(() => _locked = !_locked);
     } on CameraException catch (e) {
       _toast('Lock not supported on this camera (${e.code})');
+    }
+  }
+
+  Future<void> _toggleAuto() async {
+    if (_auto) {
+      _autoTimer?.cancel();
+      _autoTimer = null;
+      await WakelockPlus.disable();
+    } else {
+      _shutter.reset();
+      await WakelockPlus.enable(); // a sleeping screen would stop the capture
+      _autoTimer = Timer.periodic(const Duration(milliseconds: 150), (_) => _autoTick());
+    }
+    if (mounted) setState(() {});
+  }
+
+  void _autoTick() {
+    if (_busy || _cam == null) return;
+    final now = DateTime.now();
+    if (_shutter.shouldShoot(now: now, gyroMag: _gyroMag, heading: _heading)) {
+      _shutter.shot(now, _heading);
+      _shoot().then((_) => HapticFeedback.selectionClick());
     }
   }
 
@@ -151,6 +182,8 @@ class _CapturePageState extends State<CapturePage> {
 
   @override
   void dispose() {
+    _autoTimer?.cancel();
+    WakelockPlus.disable();
     for (final sub in _subs) {
       sub.cancel();
     }
@@ -182,27 +215,39 @@ class _CapturePageState extends State<CapturePage> {
                   Expanded(
                     child: Stack(alignment: Alignment.center, children: [
                       Center(child: CameraPreview(cam)),
-                      Positioned(top: 12, child: _Hud(moving: moving, msg: _lastMsg, bad: _lastBad, heading: _heading)),
+                      Positioned(top: 12, child: _Hud(moving: moving, msg: _lastMsg, bad: _lastBad, heading: _heading, auto: _auto)),
                       Positioned(right: 12, bottom: 12, child: _CoverageRing(coverage: _coverage, heading: _heading)),
                     ]),
                   ),
                   Container(
                     color: Colors.black,
                     padding: const EdgeInsets.symmetric(vertical: 16),
-                    child: Center(
-                      child: GestureDetector(
-                        onTap: _shoot,
+                    child: Stack(alignment: Alignment.center, children: [
+                      GestureDetector(
+                        onTap: _auto ? null : _shoot,
                         child: Container(
                           width: 72,
                           height: 72,
                           decoration: BoxDecoration(
                             shape: BoxShape.circle,
-                            color: _busy ? Colors.grey : (moving ? Colors.orange : Colors.white),
+                            color: _auto ? Colors.grey.shade800 : (_busy ? Colors.grey : (moving ? Colors.orange : Colors.white)),
                             border: Border.all(color: Colors.white54, width: 4),
                           ),
                         ),
                       ),
-                    ),
+                      Align(
+                        alignment: Alignment.centerRight,
+                        child: Padding(
+                          padding: const EdgeInsets.only(right: 16),
+                          child: FilledButton.icon(
+                            onPressed: _toggleAuto,
+                            style: FilledButton.styleFrom(backgroundColor: _auto ? Colors.red : Colors.teal),
+                            icon: Icon(_auto ? Icons.stop : Icons.play_arrow),
+                            label: Text(_auto ? 'Stop' : 'Auto'),
+                          ),
+                        ),
+                      ),
+                    ]),
                   ),
                 ]),
     );
@@ -210,14 +255,15 @@ class _CapturePageState extends State<CapturePage> {
 }
 
 class _Hud extends StatelessWidget {
-  const _Hud({required this.moving, required this.msg, required this.bad, required this.heading});
-  final bool moving, bad;
+  const _Hud({required this.moving, required this.msg, required this.bad, required this.heading, required this.auto});
+  final bool moving, bad, auto;
   final String? msg;
   final double? heading;
 
   @override
   Widget build(BuildContext context) {
     final lines = <String>[
+      if (auto && !moving) 'Auto capture: turn slowly or walk',
       if (moving) 'Hold steady',
       ?msg,
       if (heading == null) 'No compass yet – coverage ring is off',

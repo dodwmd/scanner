@@ -8,7 +8,9 @@ Android app that photographs a space and turns the photos into a 3D model.
     flake.nix   dev shells: default (Flutter + Android SDK), `.#emu` (adds emulator + API 35 image)
 
 ## Workflow today
-1. Phone: **New scan**, walk around the subject taking overlapping photos (watch the compass ring and
+1. Phone: **New scan**, then tap **Auto** and walk around the subject (or turn slowly on the spot at several positions):
+   it shoots every ~12° of turn, or every ~2 s while you are walking, only when the phone is steady. Or tap the shutter yourself.
+   Walk around the subject taking overlapping photos (watch the compass ring and
    the "hold steady" / blur hints), then tap the share icon on the scan to export a zip.
 2. Either upload straight from the app: run `server/server.py` on the machine with the pipeline image
    (`server/README.md`), tap the cloud icon in the app, enter the URL + token, then the upload icon on a scan.
@@ -37,7 +39,8 @@ upright); unit tests for compass heading, blur score, session storage, zip expor
 Not verified: that the 3D viewer shows a real model on a phone (it showed a small test mesh on an emulator; the
 texture/orientation fixes after that were checked by rendering, not in the viewer), resuming through a real screen
 lock, compass accuracy, camera preview layout, blur threshold calibration, GPU path, `medium`/`high` on large
-captures. Not built: automatic job pruning, TLS, ARCore poses, motion check during capture.
+captures; auto-capture on a real phone (the walking threshold is a guess; tested on an emulator with simulated
+sensors). Not built: automatic job pruning, TLS, ARCore poses, motion check during capture.
 
 ## Releases and signing
 Tagging `vX.Y.Z` builds and publishes APKs/AAB (`.github/workflows/release.yml`). Every release is signed with the
