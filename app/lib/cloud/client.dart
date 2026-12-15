@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 /// Server connection settings, persisted as settings.json next to the sessions.
 class CloudSettings {
@@ -38,22 +39,41 @@ class CloudSettings {
 }
 
 class JobStatus {
-  JobStatus({required this.id, required this.status, this.stage, this.error});
+  JobStatus({
+    required this.id,
+    required this.status,
+    this.stage,
+    this.error,
+    this.created,
+    this.quality,
+    this.size,
+  });
 
   final String id;
   final String status; // queued | running | done | failed
-  final String? stage, error;
+  final String? stage, error, quality;
+  final DateTime? created;
+  final int? size; // model bytes, once done
 
-  bool get isActive => status == 'queued' || status == 'running';
+  bool get isActive => isProcessing || status == 'uploading';
+
+  /// Server is working on it (an unfinished upload is not).
+  bool get isProcessing => status == 'queued' || status == 'running';
 
   factory JobStatus.fromJson(Map<String, dynamic> j) => JobStatus(
     id: j['id'] as String,
     status: j['status'] as String,
     stage: j['stage'] as String?,
     error: j['error'] as String?,
+    quality: j['quality'] as String?,
+    size: (j['size'] as num?)?.toInt(),
+    created: j['created'] is num
+        ? DateTime.fromMillisecondsSinceEpoch(((j['created'] as num) * 1000).round())
+        : null,
   );
 
   String get label => switch (status) {
+    'uploading' => 'Upload incomplete: tap upload to resume',
     'queued' => 'Queued on server',
     'running' => stage == null ? 'Processing…' : 'Processing: $stage',
     'done' => 'Model ready',
@@ -62,10 +82,18 @@ class JobStatus {
 }
 
 class CloudException implements Exception {
-  CloudException(this.message);
+  CloudException(this.message, {this.retryable = false});
   final String message;
+
+  /// Network trouble or a server hiccup (worth retrying), as opposed to a rejection.
+  final bool retryable;
   @override
   String toString() => message;
+}
+
+class _OffsetMismatch implements Exception {
+  _OffsetMismatch(this.offset);
+  final int offset;
 }
 
 /// Minimal client for server/server.py (dart:io only, no extra dependencies).
@@ -101,6 +129,7 @@ class ScannerClient {
       code == 401
           ? 'Server rejected the token (401)'
           : 'Server error $code: $detail',
+      retryable: code >= 500,
     );
   }
 
@@ -109,38 +138,123 @@ class ScannerClient {
     try {
       return await body(c);
     } on SocketException catch (e) {
-      throw CloudException('Cannot reach server: ${e.message}');
-    } on HttpException catch (e) {
-      throw CloudException('Network error: ${e.message}');
+      throw CloudException('Cannot reach server: ${e.message}', retryable: true);
+    } on IOException catch (e) {
+      throw CloudException('Network error: $e', retryable: true);
     } finally {
       c.close(force: true);
     }
   }
 
-  /// Streams [zip] to the server; returns the new job id. [onProgress] gets 0..1.
-  Future<String> upload(File zip, {void Function(double)? onProgress}) =>
+  static const chunkSize = 4 << 20;
+
+  /// Uploads [zip] in chunks and returns the job id. A dropped connection (screen
+  /// lock, Wi-Fi blip) is retried by asking the server how much it has and
+  /// continuing from there. Pass [resumeId] to continue an earlier, interrupted
+  /// upload of the same file (even after an app restart); [onCreated] is called
+  /// with the id of a newly started upload so the caller can remember it.
+  Future<String> uploadResumable(
+    File zip, {
+    String? resumeId,
+    Future<void> Function(String id)? onCreated,
+    void Function(double)? onProgress,
+    int maxRetries = 8,
+    Duration retryDelay = const Duration(seconds: 2),
+  }) async {
+    final size = await zip.length();
+    var id = resumeId;
+    var offset = 0;
+    if (id != null) {
+      final st = await _uploadState(id);
+      if (st != null && st.size == size) {
+        offset = st.offset;
+      } else {
+        id = null; // gone, or the zip changed since: start over
+      }
+    }
+    if (id == null) {
+      id = await _createUpload(size);
+      await onCreated?.call(id);
+    }
+    final file = await zip.open();
+    try {
+      var failures = 0;
+      while (offset < size) {
+        onProgress?.call(offset / size);
+        try {
+          await file.setPosition(offset);
+          final bytes = await file.read(min(chunkSize, size - offset));
+          final r = await _putChunk(id, offset, bytes);
+          offset = r.offset;
+          failures = 0;
+          if (r.complete) break;
+        } on _OffsetMismatch catch (e) {
+          offset = e.offset; // server's count is the truth
+        } on CloudException catch (e) {
+          if (!e.retryable || ++failures > maxRetries) rethrow;
+          await Future<void>.delayed(retryDelay * min(failures, 8));
+          // The chunk may or may not have landed: ask before sending again.
+          try {
+            final st = await _uploadState(id);
+            if (st != null) {
+              offset = st.offset;
+            } else if ((await status(id)).status != 'uploading') {
+              break; // the last chunk landed and the job already started
+            }
+          } on CloudException catch (e2) {
+            if (!e2.retryable) rethrow; // otherwise the next loop retries
+          }
+        }
+      }
+    } finally {
+      await file.close();
+    }
+    onProgress?.call(1);
+    return id;
+  }
+
+  Future<String> _createUpload(int size) => _guard((c) async {
+    final req = await _open(
+      c,
+      'POST',
+      _uri('/uploads', {'quality': settings.quality, 'size': '$size'}),
+    );
+    final resp = await req.close();
+    final body = await utf8.decodeStream(resp);
+    if (resp.statusCode != 201) _fail(resp.statusCode, body);
+    return (jsonDecode(body) as Map<String, dynamic>)['id'] as String;
+  });
+
+  /// How much of upload [id] the server holds; null if it is gone or already finished.
+  Future<({int offset, int size})?> _uploadState(String id) =>
       _guard((c) async {
-        final total = await zip.length();
-        final req = await _open(
-          c,
-          'POST',
-          _uri('/jobs', {'quality': settings.quality}),
-        );
-        req.headers.contentType = ContentType('application', 'zip');
-        req.contentLength = total;
-        var sent = 0;
-        await req.addStream(
-          zip.openRead().map((chunk) {
-            sent += chunk.length;
-            onProgress?.call(sent / total);
-            return chunk;
-          }),
-        );
-        final resp = await req.close();
+        final resp = await (await _open(c, 'GET', _uri('/uploads/$id'))).close();
         final body = await utf8.decodeStream(resp);
-        if (resp.statusCode != 202) _fail(resp.statusCode, body);
-        return (jsonDecode(body) as Map<String, dynamic>)['id'] as String;
+        if (resp.statusCode == 404) return null;
+        if (resp.statusCode != 200) _fail(resp.statusCode, body);
+        final j = jsonDecode(body) as Map<String, dynamic>;
+        return (offset: j['offset'] as int, size: j['size'] as int);
       });
+
+  Future<({int offset, bool complete})> _putChunk(
+    String id,
+    int offset,
+    List<int> bytes,
+  ) => _guard((c) async {
+    final req = await _open(c, 'PUT', _uri('/uploads/$id'));
+    req.headers.set('Upload-Offset', '$offset');
+    req.headers.contentType = ContentType.binary;
+    req.contentLength = bytes.length;
+    req.add(bytes);
+    final resp = await req.close();
+    final body = await utf8.decodeStream(resp);
+    if (resp.statusCode == 409) {
+      throw _OffsetMismatch((jsonDecode(body) as Map)['offset'] as int);
+    }
+    if (resp.statusCode != 200) _fail(resp.statusCode, body);
+    final j = jsonDecode(body) as Map<String, dynamic>;
+    return (offset: j['offset'] as int, complete: j['complete'] == true);
+  });
 
   Future<JobStatus> status(String id) => _guard((c) async {
     final resp = await (await _open(c, 'GET', _uri('/jobs/$id'))).close();
@@ -151,6 +265,26 @@ class ScannerClient {
     if (resp.statusCode != 200) _fail(resp.statusCode, body);
     return JobStatus.fromJson(jsonDecode(body) as Map<String, dynamic>);
   });
+
+  /// Every job on the server, newest first.
+  Future<List<JobStatus>> listJobs() => _guard((c) async {
+        final resp = await (await _open(c, 'GET', _uri('/jobs'))).close();
+        final body = await utf8.decodeStream(resp);
+        if (resp.statusCode != 200) {
+          _fail(resp.statusCode, body);
+        }
+        return (jsonDecode(body) as List)
+            .map((e) => JobStatus.fromJson(e as Map<String, dynamic>))
+            .toList();
+      });
+
+  Future<void> deleteJob(String id) => _guard((c) async {
+        final resp = await (await _open(c, 'DELETE', _uri('/jobs/$id'))).close();
+        final body = await utf8.decodeStream(resp);
+        if (resp.statusCode != 200) {
+          _fail(resp.statusCode, body);
+        }
+      });
 
   Future<File> downloadModel(String id, File dest) => _guard((c) async {
     final resp = await (await _open(

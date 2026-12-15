@@ -1,76 +1,142 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:scanner_app/capture/session.dart';
 import 'package:scanner_app/cloud/client.dart';
 
-void main() {
-  late HttpServer server;
-  late Directory tmp;
+const jobId = '0123456789abcdef';
+
+/// In-process stand-in for server/server.py that speaks the same protocol and can
+/// be told to misbehave: drop the connection on a given PUT, before or after the
+/// chunk was stored (the "response lost" case).
+class FakeServer {
+  late HttpServer http;
   final seen = <String>[];
-  var polls = 0;
+  final received = BytesBuilder();
+  int size = 0;
+  bool complete = false;
+  int puts = 0;
+  int? dropOnPut; // 1-based PUT number to cut off
+  bool dropAfterStoring = false;
+  int polls = 0;
+
+  Future<void> start() async {
+    http = await HttpServer.bind('127.0.0.1', 0);
+    http.listen(_handle);
+  }
+
+  void json(HttpRequest req, int code, Object o) {
+    req.response
+      ..statusCode = code
+      ..write(jsonEncode(o));
+    req.response.close();
+  }
+
+  Future<void> _handle(HttpRequest req) async {
+    final auth = req.headers.value('authorization');
+    seen.add('${req.method} ${req.uri} $auth');
+    if (auth != 'Bearer tok') return json(req, 401, {'error': 'unauthorized'});
+    final path = req.uri.path;
+
+    if (req.method == 'POST' && path == '/uploads') {
+      size = int.parse(req.uri.queryParameters['size']!);
+      received.clear();
+      complete = false;
+      return json(req, 201, {'id': jobId, 'offset': 0});
+    }
+    if (path == '/uploads/$jobId') {
+      if (req.method == 'GET') {
+        if (complete || size == 0) return json(req, 404, {'error': 'no such upload'});
+        return json(req, 200, {'offset': received.length, 'size': size});
+      }
+      if (req.method == 'PUT') {
+        puts++;
+        final start = int.parse(req.headers.value('upload-offset')!);
+        final body = await req.fold<BytesBuilder>(BytesBuilder(), (b, d) => b..add(d));
+        final cut = puts == dropOnPut;
+        if (cut && !dropAfterStoring) {
+          (await req.response.detachSocket()).destroy();
+          return;
+        }
+        if (start != received.length) return json(req, 409, {'error': 'offset mismatch', 'offset': received.length});
+        received.add(body.takeBytes());
+        complete = received.length == size;
+        if (cut) {
+          (await req.response.detachSocket()).destroy();
+          return;
+        }
+        return json(req, 200, {'offset': received.length, if (complete) 'complete': true});
+      }
+    }
+    if (req.method == 'DELETE') return json(req, 200, {'deleted': 'x'});
+    if (req.method == 'GET' && path == '/jobs') {
+      return json(req, 200, [
+        {'id': 'aaaaaaaaaaaaaaaa', 'status': 'done', 'quality': 'low', 'created': 1797372916.5, 'size': 4533844, 'stage': 'done', 'error': null},
+        {'id': 'bbbbbbbbbbbbbbbb', 'status': 'failed', 'quality': 'medium', 'created': 1.0, 'error': 'exit 1: boom'},
+      ]);
+    }
+    if (path.endsWith('model.glb')) {
+      req.response.add(utf8.encode('glTF-bytes'));
+      return req.response.close();
+    }
+    if (path == '/jobs/$jobId') {
+      polls++;
+      final status = !complete ? 'uploading' : (polls < 3 ? 'running' : 'done');
+      return json(req, 200, {'id': jobId, 'status': status, 'stage': 'colmap mapper'});
+    }
+    json(req, 404, {'error': 'not found'});
+  }
+
+  Future<void> close() => http.close(force: true);
+}
+
+void main() {
+  late FakeServer fake;
+  late Directory tmp;
 
   setUp(() async {
     HttpOverrides.global = null; // flutter_test blocks real sockets by default
     tmp = await Directory.systemTemp.createTemp('client_test');
-    seen.clear();
-    polls = 0;
-    server = await HttpServer.bind('127.0.0.1', 0);
-    server.listen((req) async {
-      final auth = req.headers.value('authorization');
-      seen.add('${req.method} ${req.uri} $auth');
-      void json(int code, Object o) {
-        req.response
-          ..statusCode = code
-          ..write(jsonEncode(o));
-        req.response.close();
-      }
-
-      if (auth != 'Bearer tok') return json(401, {'error': 'unauthorized'});
-      if (req.method == 'POST') {
-        final n = (await req.fold<int>(0, (a, b) => a + b.length));
-        return n == 0
-            ? json(400, {'error': 'empty'})
-            : json(202, {'id': '0123456789abcdef'});
-      }
-      if (req.uri.path.endsWith('model.glb')) {
-        req.response.add(utf8.encode('glTF-bytes'));
-        return req.response.close();
-      }
-      polls++;
-      json(200, {
-        'id': '0123456789abcdef',
-        'status': polls < 2 ? 'running' : 'done',
-        'stage': 'colmap mapper',
-      });
-    });
+    fake = FakeServer();
+    await fake.start();
   });
 
   tearDown(() async {
-    await server.close(force: true);
+    await fake.close();
     await tmp.delete(recursive: true);
   });
 
   CloudSettings cfg({String token = 'tok'}) => CloudSettings(
-    url: 'http://127.0.0.1:${server.port}/',
+    url: 'http://127.0.0.1:${fake.http.port}/',
     token: token,
     quality: 'low',
   );
 
-  test('upload, poll, download', () async {
-    final zip = File('${tmp.path}/s.zip')
-      ..writeAsBytesSync(List.filled(5000, 7));
+  // ~9.5 MB: three chunks at 4 MB.
+  File makeZip([int n = 9500000]) =>
+      File('${tmp.path}/s.zip')..writeAsBytesSync(List.generate(n, (i) => i * 31 % 251));
+
+  test('chunked upload, poll, download', () async {
+    final zip = makeZip();
     final c = ScannerClient(cfg());
     var last = 0.0;
-    final id = await c.upload(zip, onProgress: (p) => last = p);
-    expect(id, '0123456789abcdef');
+    String? created;
+    final id = await c.uploadResumable(
+      zip,
+      onCreated: (i) async => created = i,
+      onProgress: (p) => last = p,
+    );
+    expect(id, jobId);
+    expect(created, jobId);
     expect(last, 1.0);
-    expect(seen.first, startsWith('POST /jobs?quality=low'));
+    expect(fake.puts, 3);
+    expect(fake.received.toBytes(), zip.readAsBytesSync());
+    expect(fake.seen.first, startsWith('POST /uploads?quality=low&size=9500000'));
 
-    final a = await c.status(id);
-    expect(a.isActive, true);
-    expect(a.label, 'Processing: colmap mapper');
+    expect((await c.status(id)).status, 'running');
+    expect((await c.status(id)).label, 'Processing: colmap mapper');
     expect((await c.status(id)).status, 'done');
 
     final f = await c.downloadModel(id, File('${tmp.path}/m.glb'));
@@ -78,28 +144,87 @@ void main() {
     expect(File('${tmp.path}/m.glb.part').existsSync(), false);
   });
 
-  test('bad token and unreachable server give readable errors', () async {
-    final zip = File('${tmp.path}/s.zip')..writeAsBytesSync([1, 2, 3]);
+  test('connection cut before the chunk is stored: resent, no duplication', () async {
+    final zip = makeZip();
+    fake.dropOnPut = 2;
+    await ScannerClient(cfg()).uploadResumable(zip, retryDelay: Duration.zero);
+    expect(fake.received.toBytes(), zip.readAsBytesSync());
+    expect(fake.puts, 4); // 3 chunks + 1 retry
+  });
+
+  test('response lost after the chunk was stored: resyncs instead of resending', () async {
+    final zip = makeZip();
+    fake.dropOnPut = 2;
+    fake.dropAfterStoring = true;
+    await ScannerClient(cfg()).uploadResumable(zip, retryDelay: Duration.zero);
+    expect(fake.received.toBytes(), zip.readAsBytesSync());
+    expect(fake.puts, 3); // server's offset showed chunk 2 had landed
+  });
+
+  test('response lost on the final chunk: detects the job already started', () async {
+    final zip = makeZip();
+    fake.dropOnPut = 3;
+    fake.dropAfterStoring = true;
+    final id = await ScannerClient(cfg()).uploadResumable(zip, retryDelay: Duration.zero);
+    expect(id, jobId);
+    expect(fake.complete, true);
+    expect(fake.puts, 3);
+  });
+
+  test('resumeId continues from the server offset; changed file restarts', () async {
+    final zip = makeZip();
+    final bytes = zip.readAsBytesSync();
+    final c = ScannerClient(cfg());
+    // An earlier attempt got 4 MB across, then the app died.
+    fake.size = bytes.length;
+    fake.received.add(bytes.sublist(0, ScannerClient.chunkSize));
+    final id = await c.uploadResumable(zip, resumeId: jobId);
+    expect(id, jobId);
+    expect(fake.received.toBytes(), bytes);
+    expect(fake.puts, 2); // only the missing 5.5 MB
+
+    // Same id, but the file on the phone is a different size now: fresh upload.
+    fake.puts = 0;
+    final other = makeZip(5000000);
+    await c.uploadResumable(other, resumeId: jobId);
+    expect(fake.seen.where((s) => s.startsWith('POST /uploads')).length, 1);
+    expect(fake.received.toBytes(), other.readAsBytesSync());
+  });
+
+  test('gives up after maxRetries; rejections are not retried', () async {
+    final zip = makeZip();
+    fake.dropOnPut = 1;
+    final c = ScannerClient(cfg());
     await expectLater(
-      ScannerClient(cfg(token: 'x')).upload(zip),
-      throwsA(
-        isA<CloudException>().having(
-          (e) => e.message,
-          'message',
-          contains('401'),
-        ),
-      ),
+      c.uploadResumable(zip, maxRetries: 0, retryDelay: Duration.zero),
+      throwsA(isA<CloudException>().having((e) => e.retryable, 'retryable', true)),
     );
+    final bad = ScannerClient(cfg(token: 'x'));
+    await expectLater(
+      bad.uploadResumable(zip, retryDelay: Duration.zero),
+      throwsA(isA<CloudException>().having((e) => e.message, 'message', contains('401'))),
+    );
+    expect(fake.seen.where((s) => s.endsWith('Bearer x')).length, 1); // one attempt, no retries
+  });
+
+  test('list and delete jobs', () async {
+    final c = ScannerClient(cfg());
+    final jobs = await c.listJobs();
+    expect(jobs.length, 2);
+    expect(jobs[0].status, 'done');
+    expect(jobs[0].size, 4533844);
+    expect(jobs[0].created!.year, 2026);
+    expect(jobs[1].label, 'Failed: exit 1: boom');
+    expect(JobStatus(id: 'x', status: 'uploading').label, contains('resume'));
+    await c.deleteJob('aaaaaaaaaaaaaaaa');
+    expect(fake.seen.last, startsWith('DELETE /jobs/aaaaaaaaaaaaaaaa'));
+  });
+
+  test('unreachable server gives a readable error', () async {
     final dead = CloudSettings(url: 'http://127.0.0.1:1', token: 'tok');
     await expectLater(
-      ScannerClient(dead).status('0123456789abcdef'),
-      throwsA(
-        isA<CloudException>().having(
-          (e) => e.message,
-          'message',
-          contains('Cannot reach'),
-        ),
-      ),
+      ScannerClient(dead).status(jobId),
+      throwsA(isA<CloudException>().having((e) => e.message, 'message', contains('Cannot reach'))),
     );
   });
 
@@ -107,10 +232,7 @@ void main() {
     final f = File('${tmp.path}/settings.json');
     await cfg().save(f);
     expect((await CloudSettings.load(f)).token, 'tok');
-    expect(
-      (await CloudSettings.load(File('${tmp.path}/missing.json'))).configured,
-      false,
-    );
+    expect((await CloudSettings.load(File('${tmp.path}/missing.json'))).configured, false);
 
     final s = await CaptureSession.create(tmp);
     s.jobId = 'abc';

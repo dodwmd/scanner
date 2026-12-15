@@ -12,6 +12,8 @@ Android app that photographs a space and turns the photos into a 3D model.
    the "hold steady" / blur hints), then tap the share icon on the scan to export a zip.
 2. Either upload straight from the app: run `server/server.py` on the machine with the pipeline image
    (`server/README.md`), tap the cloud icon in the app, enter the URL + token, then the upload icon on a scan.
+   Uploads are chunked and resumable (screen lock, Wi-Fi drop, app restart: tap upload again and it continues).
+   The cloud-download icon opens a server screen listing every job: view finished models, delete old ones.
    The list shows progress; when done, the model icon downloads the GLB and opens it in the in-app 3D viewer
    (orbit/zoom, share button; cached on the phone so it works offline afterwards).
 3. Or move the zip yourself: `pipeline/reconstruct.py scan.zip out/ --quality medium --preview`
@@ -28,10 +30,11 @@ Emulator without a phone (cameras are synthetic; no ARCore):
     nix develop .#emu -c emulator -avd scanner -no-window -no-audio -gpu swiftshader_indirect -camera-back emulated -port 5560
 
 ## Status
-Verified: pipeline end to end on a public dataset (CPU); app capture + export on an emulator; unit tests for
-compass heading, blur score, session storage and zip export.
-Not verified: any real phone (compass accuracy, camera preview layout, blur threshold calibration, exposure
-lock), GPU path, `medium`/`high` quality, the app's upload UI against a live server (the client is tested
-against a local fake; the server against the real pipeline with 3 photos). The in-app viewer was checked on an emulator with a small test mesh (download → cache → render);
-the real South Building model did not finish loading on the emulator's software GL, and its orientation in the
-viewer (rolled 180° to undo COLMAP's y-down) is unchecked. Not built: job pruning, TLS, ARCore poses.
+Verified: pipeline end to end on a public dataset (CPU) and on a real 45-photo phone capture (via the server);
+upload, status, model download and the server screen from a real phone; resumable upload (real server + real
+Dart client, and a fault-injecting fake); GLB texture embedding and y-up orientation (rendered South Building
+upright); unit tests for compass heading, blur score, session storage, zip export.
+Not verified: that the 3D viewer shows a real model on a phone (it showed a small test mesh on an emulator; the
+texture/orientation fixes after that were checked by rendering, not in the viewer), resuming through a real screen
+lock, compass accuracy, camera preview layout, blur threshold calibration, GPU path, `medium`/`high` on large
+captures. Not built: automatic job pruning, TLS, ARCore poses, motion check during capture.

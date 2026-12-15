@@ -10,6 +10,7 @@ import 'capture/capture_page.dart';
 import 'capture/export.dart';
 import 'capture/session.dart';
 import 'cloud/client.dart';
+import 'cloud/server_page.dart';
 import 'viewer/model_page.dart';
 
 void main() => runApp(const ScannerApp());
@@ -176,6 +177,17 @@ class _ScansPageState extends State<ScansPage> {
     _refreshJobs();
   }
 
+  Future<void> _openServer() async {
+    if (!_settings.configured) {
+      await _editSettings();
+      if (!_settings.configured) return;
+    }
+    if (!mounted) return;
+    await Navigator.of(context).push(
+      MaterialPageRoute(builder: (_) => ServerPage(settings: _settings)),
+    );
+  }
+
   Future<void> _upload(CaptureSession s) async {
     if (!_settings.configured) {
       await _editSettings();
@@ -187,18 +199,24 @@ class _ScansPageState extends State<ScansPage> {
     await WakelockPlus.enable();
     try {
       final zip = await exportSessionZip(s);
-      final id = await ScannerClient(_settings).upload(
+      // If this scan has an unfinished upload on the server, continue it; the
+      // client falls back to a fresh upload when that id is gone or finished.
+      await ScannerClient(_settings).uploadResumable(
         zip,
+        resumeId: s.jobId,
+        onCreated: (id) async {
+          s.jobId = id; // remembered at once so a crash/restart can resume
+          await s.save();
+        },
         onProgress: (p) {
           if (mounted) setState(() => _uploading[key] = p);
         },
       );
-      s.jobId = id;
-      await s.save();
       _snack('Uploaded. The server is processing it.');
       await _reload();
     } on CloudException catch (e) {
-      _snack('Upload failed: ${e.message}');
+      _snack('Upload interrupted: ${e.message}. Tap upload to resume.');
+      await _reload();
     } catch (e) {
       _snack('Upload failed: $e');
     } finally {
@@ -284,6 +302,11 @@ class _ScansPageState extends State<ScansPage> {
         title: const Text('Scans'),
         actions: [
           IconButton(
+            tooltip: 'Models on the server',
+            icon: const Icon(Icons.cloud_download_outlined),
+            onPressed: _openServer,
+          ),
+          IconButton(
             tooltip: 'Server settings',
             icon: const Icon(Icons.cloud_outlined),
             onPressed: _editSettings,
@@ -341,14 +364,16 @@ class _ScansPageState extends State<ScansPage> {
                         )
                       else
                         IconButton(
-                          tooltip: s.jobId == null
+                          tooltip: job?.status == 'uploading'
+                              ? 'Resume upload'
+                              : s.jobId == null
                               ? 'Upload for reconstruction'
                               : 'Upload again',
                           icon: const Icon(Icons.cloud_upload_outlined),
                           onPressed:
                               s.photos.isEmpty ||
                                   up != null ||
-                                  (job?.isActive ?? false)
+                                  (job?.isProcessing ?? false)
                               ? null
                               : () => _upload(s),
                         ),
