@@ -52,5 +52,26 @@ class Finalize(unittest.TestCase):
                 reconstruct.finalize_glb(Path(t) / "m.glb")
 
 
+class PickModel(unittest.TestCase):
+    def make(self, root, sizes):
+        for name, n in sizes.items():
+            d = Path(root) / name
+            d.mkdir()
+            (d / "images.bin").write_bytes(b"x" * n)
+
+    def test_largest_model_wins_even_if_not_zero(self):
+        with tempfile.TemporaryDirectory() as t:
+            self.make(t, {"0": 300, "1": 90000, "2": 5000})
+            self.assertEqual(reconstruct.pick_model(t).name, "1")
+
+    def test_single_and_empty(self):
+        with tempfile.TemporaryDirectory() as t:
+            self.assertIsNone(reconstruct.pick_model(t))
+            self.make(t, {"0": 10})
+            self.assertEqual(reconstruct.pick_model(t).name, "0")
+            (Path(t) / "junk").mkdir()  # directories without a model are ignored
+            self.assertEqual(reconstruct.pick_model(t).name, "0")
+
+
 if __name__ == "__main__":
     unittest.main()

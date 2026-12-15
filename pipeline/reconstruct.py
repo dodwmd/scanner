@@ -120,6 +120,18 @@ def finalize_glb(path):
     tmp.replace(path)
 
 
+def pick_model(sparse):
+    """The COLMAP sparse model with the most registered images.
+
+    COLMAP numbers models in the order it found them, not by size: a stray 3-image
+    fragment is often model 0 while the real reconstruction is model 1. images.bin
+    grows with the number of registered images, so its size ranks them."""
+    models = [d for d in Path(sparse).iterdir() if d.is_dir() and (d / "images.bin").exists()]
+    if not models:
+        return None
+    return max(models, key=lambda d: ((d / "images.bin").stat().st_size, d.name))
+
+
 def blur_score(path):
     import cv2
     img = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
@@ -281,10 +293,11 @@ def main():
                        "--output_path", sparse], mounts, gpu)
         if not model.exists():
             sys.exit("SfM failed: no model produced. Check overlap/coverage (see README).")
-        models = sorted(d for d in sparse.iterdir() if d.is_dir())
-        if len(models) > 1:
-            log(f"WARNING: SfM produced {len(models)} disconnected models; using model 0. "
-                "Poor overlap between capture sections is the usual cause.")
+    model = pick_model(sparse)
+    models = [d for d in sparse.iterdir() if d.is_dir()]
+    if len(models) > 1:
+        log(f"WARNING: SfM produced {len(models)} disconnected models; using the largest ({model.name}). "
+            "Poor overlap between capture sections is the usual cause.")
 
     if needed("undistort", dense / "images"):
         run("colmap", ["image_undistorter", "--image_path", images, "--input_path", model,
