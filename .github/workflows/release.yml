@@ -66,7 +66,9 @@ jobs:
         run: flutter build appbundle --release
 
       - name: Show signing certificate
-        run: keytool -printcert -jarfile build/app/outputs/flutter-apk/app-arm64-v8a-release.apk | grep -E "Owner|SHA256"
+        run: |
+          "$(ls -d $ANDROID_HOME/build-tools/*/apksigner | sort -V | tail -1)" verify --print-certs \
+            build/app/outputs/flutter-apk/app-arm64-v8a-release.apk | grep -E "DN|SHA-256" || true
 
       - name: Collect artifacts
         run: |
