@@ -32,9 +32,10 @@ jobs:
       - run: flutter analyze
       - run: flutter test
 
-      # Optional signing: set ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD,
-      # ANDROID_KEY_ALIAS and ANDROID_KEY_PASSWORD as repository secrets.
-      # Without them the APK is debug-signed (installable, not for the Play Store).
+      # Signing: repository secrets ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD,
+      # ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD. The same key must sign every release
+      # (Android refuses updates across different keys), so a tag build without it fails
+      # rather than publish an APK signed with a throwaway debug key.
       - name: Configure signing
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -51,8 +52,11 @@ jobs:
               echo "keyPassword=$KEY_PASS"
             } > android/key.properties
             echo "Release signing configured"
+          elif [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            echo "::error::No signing key configured; refusing to publish a debug-signed release"
+            exit 1
           else
-            echo "No keystore secret; APK will be debug-signed"
+            echo "No keystore secret; APK will be debug-signed (manual run, not published)"
           fi
 
       - name: Build APK
@@ -60,6 +64,9 @@ jobs:
 
       - name: Build app bundle
         run: flutter build appbundle --release
+
+      - name: Show signing certificate
+        run: keytool -printcert -jarfile build/app/outputs/flutter-apk/app-arm64-v8a-release.apk | grep -E "Owner|SHA256"
 
       - name: Collect artifacts
         run: |

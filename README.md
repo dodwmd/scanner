@@ -38,3 +38,10 @@ Not verified: that the 3D viewer shows a real model on a phone (it showed a smal
 texture/orientation fixes after that were checked by rendering, not in the viewer), resuming through a real screen
 lock, compass accuracy, camera preview layout, blur threshold calibration, GPU path, `medium`/`high` on large
 captures. Not built: automatic job pruning, TLS, ARCore poses, motion check during capture.
+
+## Releases and signing
+Tagging `vX.Y.Z` builds and publishes APKs/AAB (`.github/workflows/release.yml`). Every release is signed with the
+same key (GitHub secrets `ANDROID_KEYSTORE_*`, `ANDROID_KEY_*`) so phones can update in place; a tag build without
+the key fails instead of publishing a debug-signed APK. A backup of the keystore and passwords lives outside the
+repo (`~/.android/scanner-release.*` on the dev machine): lose it and nobody can update the app, only reinstall.
+SHA-256 of the certificate: `2C:68:54:66:78:B7:67:6E:8C:1F:7D:2C:AB:22:1F:6A:37:D9:D6:09:3F:5A:5C:E9:FD:29:33:9C:25:64:E1:3C`.
