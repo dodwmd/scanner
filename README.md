@@ -12,7 +12,8 @@ Android app that photographs a space and turns the photos into a 3D model.
    the "hold steady" / blur hints), then tap the share icon on the scan to export a zip.
 2. Either upload straight from the app: run `server/server.py` on the machine with the pipeline image
    (`server/README.md`), tap the cloud icon in the app, enter the URL + token, then the upload icon on a scan.
-   The list shows progress; when done, the model icon downloads and shares the GLB.
+   The list shows progress; when done, the model icon downloads the GLB and opens it in the in-app 3D viewer
+   (orbit/zoom, share button; cached on the phone so it works offline afterwards).
 3. Or move the zip yourself: `pipeline/reconstruct.py scan.zip out/ --quality medium --preview`
    (`pipeline/README.md`).
 
@@ -31,5 +32,6 @@ Verified: pipeline end to end on a public dataset (CPU); app capture + export on
 compass heading, blur score, session storage and zip export.
 Not verified: any real phone (compass accuracy, camera preview layout, blur threshold calibration, exposure
 lock), GPU path, `medium`/`high` quality, the app's upload UI against a live server (the client is tested
-against a local fake; the server against the real pipeline with 3 photos). Not built: in-app 3D viewer,
-job pruning, TLS, ARCore poses.
+against a local fake; the server against the real pipeline with 3 photos). The in-app viewer was checked on an emulator with a small test mesh (download → cache → render);
+the real South Building model did not finish loading on the emulator's software GL, and its orientation in the
+viewer (rolled 180° to undo COLMAP's y-down) is unchecked. Not built: job pruning, TLS, ARCore poses.

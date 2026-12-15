@@ -9,6 +9,7 @@ import 'capture/capture_page.dart';
 import 'capture/export.dart';
 import 'capture/session.dart';
 import 'cloud/client.dart';
+import 'viewer/model_page.dart';
 
 void main() => runApp(const ScannerApp());
 
@@ -202,24 +203,23 @@ class _ScansPageState extends State<ScansPage> {
     }
   }
 
-  Future<void> _shareModel(CaptureSession s) async {
-    _snack('Downloading model…');
+  /// Opens the 3D viewer, downloading the GLB first if it isn't cached in the scan folder.
+  Future<void> _openModel(CaptureSession s) async {
+    final cached = File('${s.dir.path}/model.glb');
     try {
-      final dir = await getTemporaryDirectory();
-      final safe = s.name.replaceAll(RegExp(r'[^A-Za-z0-9._-]+'), '_');
-      final f = await ScannerClient(_settings)
-          .downloadModel(s.jobId!, File('${dir.path}/$safe.glb'));
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).hideCurrentSnackBar();
-      await SharePlus.instance.share(
-        ShareParams(
-          files: [XFile(f.path, mimeType: 'model/gltf-binary')],
-          text: s.name,
-        ),
-      );
+      if (!await cached.exists()) {
+        _snack('Downloading model…');
+        await ScannerClient(_settings).downloadModel(s.jobId!, cached);
+      }
     } on CloudException catch (e) {
       _snack('Download failed: ${e.message}');
+      return;
     }
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).hideCurrentSnackBar();
+    await Navigator.of(context).push(
+      MaterialPageRoute(builder: (_) => ModelPage(file: cached, title: s.name)),
+    );
   }
 
   Future<void> _newScan() async {
@@ -330,9 +330,9 @@ class _ScansPageState extends State<ScansPage> {
                     children: [
                       if (job?.status == 'done')
                         IconButton(
-                          tooltip: 'Share 3D model',
+                          tooltip: 'View 3D model',
                           icon: const Icon(Icons.view_in_ar),
-                          onPressed: () => _shareModel(s),
+                          onPressed: () => _openModel(s),
                         )
                       else
                         IconButton(
