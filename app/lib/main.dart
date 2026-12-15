@@ -207,17 +207,18 @@ class _ScansPageState extends State<ScansPage> {
     }
   }
 
-  /// Opens the 3D viewer, downloading the GLB first if it isn't cached in the scan folder.
+  /// Opens the 3D viewer. Always fetches the current model from the server (an
+  /// older cached copy can be stale or broken) and falls back to the cache offline.
   Future<void> _openModel(CaptureSession s) async {
     final cached = File('${s.dir.path}/model.glb');
+    _snack('Downloading model…');
     try {
-      if (!await cached.exists()) {
-        _snack('Downloading model…');
-        await ScannerClient(_settings).downloadModel(s.jobId!, cached);
-      }
+      await ScannerClient(_settings).downloadModel(s.jobId!, cached);
     } on CloudException catch (e) {
-      _snack('Download failed: ${e.message}');
-      return;
+      if (!await cached.exists()) {
+        _snack('Download failed: ${e.message}');
+        return;
+      }
     }
     if (!mounted) return;
     ScaffoldMessenger.of(context).hideCurrentSnackBar();

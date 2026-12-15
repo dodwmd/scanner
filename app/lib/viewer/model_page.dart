@@ -12,9 +12,6 @@ class ModelPage extends StatelessWidget {
   final File file;
   final String title;
 
-  /// COLMAP/OpenMVS output is y-down; roll 180° about X so the scene stands upright.
-  static const orientation = '180deg 0deg 0deg';
-
   @override
   Widget build(BuildContext context) => Scaffold(
         appBar: AppBar(
@@ -32,7 +29,6 @@ class ModelPage extends StatelessWidget {
         body: ModelViewer(
           src: Uri.file(file.path).toString(),
           alt: title,
-          orientation: orientation,
           cameraControls: true,
           autoRotate: false,
           backgroundColor: const Color(0xFF1B1F1E),

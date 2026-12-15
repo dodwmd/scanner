@@ -20,7 +20,7 @@ def cam_pose(az, el, dist):
     pos = c + dist * np.array([np.cos(el) * np.sin(az), np.sin(el), np.cos(el) * np.cos(az)])
     f = c - pos
     f /= np.linalg.norm(f)
-    up = np.array([0, -1, 0.0])  # COLMAP/OpenMVS frames are y-down
+    up = np.array([0, 1, 0.0])  # the pipeline writes y-up GLBs (see finalize_glb)
     s = np.cross(f, up)
     s /= np.linalg.norm(s)
     u = np.cross(s, f)

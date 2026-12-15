@@ -1,0 +1,56 @@
+import json, struct, sys, tempfile, unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent))
+import reconstruct
+
+
+def make_glb(path, jpg_name="tex.jpg"):
+    doc = {"asset": {"version": "2.0"}, "buffers": [{"byteLength": 4}],
+           "bufferViews": [{"buffer": 0, "byteLength": 4}],
+           "images": [{"uri": jpg_name}],
+           "nodes": [{"mesh": 0, "matrix": [1, 0, 0, 0, 0, 0, -1, 0, 0, 1, 0, 0, 0, 0, 0, 1]}]}
+    j = json.dumps(doc).encode()
+    j += b" " * (-len(j) % 4)
+    b = b"\x01\x02\x03\x04"
+    path.write_bytes(struct.pack("<4sII", b"glTF", 2, 12 + 8 + len(j) + 8 + len(b))
+                     + struct.pack("<I4s", len(j), b"JSON") + j + struct.pack("<I4s", len(b), b"BIN\0") + b)
+
+
+def parse(path):
+    d = path.read_bytes()
+    jl = struct.unpack("<I", d[12:16])[0]
+    doc = json.loads(d[20:20 + jl])
+    bl = struct.unpack("<I", d[20 + jl:24 + jl])[0]
+    return doc, d[28 + jl:28 + jl + bl], len(d), struct.unpack("<I", d[8:12])[0]
+
+
+class Finalize(unittest.TestCase):
+    def test_embeds_texture_and_rolls_upright(self):
+        with tempfile.TemporaryDirectory() as t:
+            t = Path(t)
+            (t / "tex.jpg").write_bytes(b"\xff\xd8JPEGDATA\xff\xd9")
+            make_glb(t / "m.glb")
+            reconstruct.finalize_glb(t / "m.glb")
+            doc, binary, size, declared = parse(t / "m.glb")
+            self.assertEqual(size, declared)
+            img = doc["images"][0]
+            self.assertNotIn("uri", img)
+            self.assertEqual(img["mimeType"], "image/jpeg")
+            v = doc["bufferViews"][img["bufferView"]]
+            self.assertEqual(binary[v["byteOffset"]:v["byteOffset"] + v["byteLength"]], b"\xff\xd8JPEGDATA\xff\xd9")
+            self.assertEqual(doc["buffers"][0]["byteLength"], len(binary))
+            self.assertEqual(doc["nodes"][0]["matrix"][5], -1)  # y flipped
+            before = (t / "m.glb").read_bytes()
+            reconstruct.finalize_glb(t / "m.glb")  # idempotent
+            self.assertEqual((t / "m.glb").read_bytes(), before)
+
+    def test_missing_texture_is_an_error(self):
+        with tempfile.TemporaryDirectory() as t:
+            make_glb(Path(t) / "m.glb", "gone.jpg")
+            with self.assertRaises(SystemExit):
+                reconstruct.finalize_glb(Path(t) / "m.glb")
+
+
+if __name__ == "__main__":
+    unittest.main()

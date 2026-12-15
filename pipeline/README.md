@@ -41,3 +41,8 @@ OpenMVS's own `--remove-spurious` was tested (5/20/60) and barely changes anythi
 - Fixed exposure/focus if possible, overcast light, avoid moving people/cars.
 - Orbit objects at 2-3 heights; for large areas walk lawnmower rows plus a perimeter loop.
 - Reflective/glass/water/sky regions will not reconstruct.
+
+## Output format
+`model.glb` is self-contained: OpenMVS writes the texture as a sidecar JPG, and `finalize_glb` embeds it
+(a bare GLB otherwise renders black in viewers) and rolls the scene from COLMAP's y-down frame to glTF y-up.
+Up is the average camera up, so it assumes the phone was held upright. `python3 pipeline/test_finalize.py` tests it.

@@ -11,7 +11,7 @@ Stages (resumable; each skipped if its output exists unless --from-stage forces 
 Each tool runs natively if on PATH, otherwise in Docker (image set by SCANNER_IMAGE,
 default 'scanner-pipeline', built from pipeline/Dockerfile).
 """
-import argparse, os, shutil, subprocess, sys, json, time
+import argparse, os, shutil, struct, subprocess, sys, json, time
 from pathlib import Path
 
 STAGES = ["filter", "features", "match", "sparse", "undistort",
@@ -65,6 +65,59 @@ def run(tool, args, mounts, gpu, force_docker=False):
     if r.returncode != 0:
         sys.exit(f"\nFAILED: {tool} exited with code {r.returncode}. Fix the cause (see tool output above; "
                  f"OpenMVS logs are in <work>/mvs/*.log) and re-run: finished stages are skipped.")
+
+
+# OpenMVS/COLMAP frames are y-down, z-forward; glTF is y-up. Roll 180 deg about X.
+_Y_DOWN_TO_Y_UP = [1, 0, 0, 0, 0, -1, 0, 0, 0, 0, -1, 0, 0, 0, 0, 1]
+
+
+def finalize_glb(path):
+    """Make the GLB self-contained and upright (idempotent, stdlib only).
+
+    OpenMVS writes the texture as a sidecar JPG referenced by URI; a lone .glb
+    (what the app downloads) then has no texture and viewers render it black.
+    Embed the sidecar images and replace the node transform with a y-down -> y-up roll."""
+    path = Path(path)
+    data = path.read_bytes()
+    magic, version, _ = struct.unpack("<4sII", data[:12])
+    if magic != b"glTF" or version != 2:
+        sys.exit(f"{path} is not a GLB 2.0 file")
+    jlen, jtype = struct.unpack("<I4s", data[12:20])
+    doc = json.loads(data[20:20 + jlen])
+    off = 20 + jlen
+    blen, _ = struct.unpack("<I4s", data[off:off + 8])
+    binary = bytearray(data[off + 8:off + 8 + blen])
+
+    for img in doc.get("images", []):
+        uri = img.get("uri")
+        if not uri or uri.startswith("data:"):
+            continue
+        f = path.parent / uri
+        if not f.exists():
+            sys.exit(f"texture {f} referenced by {path.name} is missing")
+        while len(binary) % 4:
+            binary.append(0)
+        view = {"buffer": 0, "byteOffset": len(binary), "byteLength": f.stat().st_size}
+        binary += f.read_bytes()
+        doc["bufferViews"].append(view)
+        img["bufferView"] = len(doc["bufferViews"]) - 1
+        img["mimeType"] = "image/png" if uri.lower().endswith(".png") else "image/jpeg"
+        del img["uri"]
+
+    for node in doc.get("nodes", []):
+        if "mesh" in node:
+            node["matrix"] = _Y_DOWN_TO_Y_UP
+    while len(binary) % 4:
+        binary.append(0)
+    doc["buffers"][0]["byteLength"] = len(binary)
+
+    j = json.dumps(doc, separators=(",", ":")).encode()
+    j += b" " * (-len(j) % 4)
+    out = struct.pack("<4sII", b"glTF", 2, 12 + 8 + len(j) + 8 + len(binary))
+    out += struct.pack("<I4s", len(j), b"JSON") + j + struct.pack("<I4s", len(binary), b"BIN\0") + binary
+    tmp = path.with_suffix(".glb.tmp")
+    tmp.write_bytes(out)
+    tmp.replace(path)
 
 
 def blur_score(path):
@@ -264,19 +317,21 @@ def main():
                             "--max-texture-size", q["tex"], "--export-texture-lossless", 0,
                             "-o", out_glb], mounts, gpu)
 
+    if not out_glb.exists():
+        # some OpenMVS builds write next to the .mvs instead of honouring -o
+        cands = list(mvs.glob("*texture*.glb")) + list(mvs.glob("*.glb"))
+        if cands:
+            shutil.copy2(cands[0], out_glb)
+    if out_glb.exists():
+        finalize_glb(out_glb)
+
     if out_glb.exists() and a.preview:
         run("python3", ["/opt/mesh/render_preview.py", out_glb, work / "preview.png"], mounts, gpu, force_docker=True)
 
     if out_glb.exists():
         log(f"DONE: {out_glb} ({out_glb.stat().st_size/1e6:.1f} MB)")
     else:
-        # some OpenMVS builds write next to the .mvs instead of honouring -o
-        cands = list(mvs.glob("*texture*.glb")) + list(mvs.glob("*.glb"))
-        if cands:
-            shutil.copy2(cands[0], out_glb)
-            log(f"DONE: {out_glb}")
-        else:
-            sys.exit(f"texture stage finished but no .glb found; check {mvs}")
+        sys.exit(f"texture stage finished but no .glb found; check {mvs}")
 
 
 if __name__ == "__main__":
