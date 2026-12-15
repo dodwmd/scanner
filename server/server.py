@@ -2,11 +2,17 @@
 """Scan upload + reconstruction job server. Standard library only.
 
   POST /jobs?quality=low|medium|high   body: scan zip (from the app)  -> 202 {"id": ...}
+  Resumable upload (what the app uses; survives dropped connections and restarts):
+  POST /uploads?quality=..&size=N      -> 201 {"id", "offset": 0}
+  GET  /uploads/<id>                   -> {"offset", "size"}   (bytes received so far)
+  PUT  /uploads/<id>  Upload-Offset: K, body = bytes K.. -> {"offset"}; when offset == size the
+                                          job is queued ({"complete": true}). Wrong K -> 409 {"offset"}.
   GET  /jobs                           -> list of jobs
   GET  /jobs/<id>                      -> {"status": queued|running|done|failed, "stage", "error", ...}
   GET  /jobs/<id>/model.glb            -> the textured mesh (once done)
   GET  /jobs/<id>/preview.png          -> preview render (if produced)
   GET  /jobs/<id>/log                  -> pipeline output (text)
+  DELETE /jobs/<id>                    -> remove a job and its files (not while running)
   GET  /health
 
 Auth: if SCANNER_TOKEN is set, every route except /health needs
@@ -24,6 +30,8 @@ from urllib.parse import urlparse, parse_qs
 
 QUALITIES = ("low", "medium", "high")
 ID_RE = re.compile(r"^[0-9a-f]{16}$")
+UPLOAD_TTL = 24 * 3600  # unfinished resumable uploads are dropped after this
+MAX_CHUNK = 32 << 20
 STAGE_RE = re.compile(r"\] \$ (?:\S*/)?(\S+)(?: (\S+))?")
 
 
@@ -61,8 +69,10 @@ class Store:
 
     def _recover(self):
         for j in sorted(self.list(), key=lambda j: j.get("created", 0)):
-            if j["status"] == "uploading":  # upload never finished (server died mid-transfer)
-                shutil.rmtree(self.dir(j["id"]), ignore_errors=True)
+            if j["status"] == "uploading":
+                stale = time.time() - j.get("created", 0) > UPLOAD_TTL
+                if stale or not j.get("resumable"):  # single-shot uploads can't be continued
+                    shutil.rmtree(self.dir(j["id"]), ignore_errors=True)
                 continue
             if j["status"] == "running":
                 self.write(j["id"], status="queued")  # interrupted: resume (finished stages are skipped)
@@ -187,6 +197,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, {"ok": True})
         if not self._authed():
             return self._json(401, {"error": "unauthorized"})
+        if len(parts) == 2 and parts[0] == "uploads" and ID_RE.match(parts[1]):
+            job, have = self._upload_state(parts[1])
+            if job is None:
+                return self._json(404, {"error": "no such upload"})
+            return self._json(200, {"offset": have, "size": job["size"]})
         if parts == ["jobs"]:
             return self._json(200, [self._public(j) for j in self.store.list()])
         if len(parts) >= 2 and parts[0] == "jobs" and ID_RE.match(parts[1]):
@@ -207,8 +222,91 @@ class Handler(BaseHTTPRequestHandler):
                     return self._file(d / "log.txt", "text/plain; charset=utf-8")
         self._json(404, {"error": "not found"})
 
+    def _upload_state(self, jid):
+        job = self.store.read(jid)
+        if not job or job.get("status") != "uploading" or not job.get("resumable"):
+            return None, None
+        part = self.store.dir(jid) / "scan.zip.part"
+        return job, (part.stat().st_size if part.exists() else 0)
+
+    def do_PUT(self):
+        parts = [p for p in urlparse(self.path).path.split("/") if p]
+        if not self._authed():
+            return self._json(401, {"error": "unauthorized"})
+        if len(parts) != 2 or parts[0] != "uploads" or not ID_RE.match(parts[1]):
+            return self._json(404, {"error": "not found"})
+        jid = parts[1]
+        try:
+            length = int(self.headers.get("Content-Length", ""))
+            start = int(self.headers.get("Upload-Offset", ""))
+        except ValueError:
+            return self._json(400, {"error": "Content-Length and Upload-Offset required"})
+        if length < 0 or length > MAX_CHUNK:
+            return self._json(413, {"error": f"chunk must be 0..{MAX_CHUNK} bytes"})
+        body = bytearray()
+        while len(body) < length:  # read it all first: a cut connection must not leave half a chunk
+            chunk = self.rfile.read(min(1 << 20, length - len(body)))
+            if not chunk:
+                return  # client went away; nothing was written
+            body += chunk
+        with self.store.lock:
+            job, have = self._upload_state(jid)
+            if job is None:
+                return self._json(404, {"error": "no such upload"})
+            if start != have:
+                return self._json(409, {"error": "offset mismatch", "offset": have})
+            if have + length > job["size"]:
+                return self._json(400, {"error": "chunk exceeds declared size"})
+            part = self.store.dir(jid) / "scan.zip.part"
+            with open(part, "ab") as f:
+                f.write(body)
+            have += length
+            if have < job["size"]:
+                return self._json(200, {"offset": have})
+            final = self.store.dir(jid) / "scan.zip"
+            part.replace(final)
+        err = check_zip(final)
+        if err:
+            shutil.rmtree(self.store.dir(jid), ignore_errors=True)
+            return self._json(400, {"error": err})
+        self.store.enqueue(jid)
+        self._json(200, {"offset": have, "complete": True, "id": jid})
+
+    def do_DELETE(self):
+        parts = [p for p in urlparse(self.path).path.split("/") if p]
+        if not self._authed():
+            return self._json(401, {"error": "unauthorized"})
+        if len(parts) != 2 or parts[0] != "jobs" or not ID_RE.match(parts[1]):
+            return self._json(404, {"error": "not found"})
+        job = self.store.read(parts[1])
+        if not job:
+            return self._json(404, {"error": "no such job"})
+        if job["status"] == "running":
+            return self._json(409, {"error": f"job is {job['status']}"})
+        shutil.rmtree(self.store.dir(parts[1]), ignore_errors=True)
+        self._json(200, {"deleted": parts[1]})
+
+    def _create_upload(self, url):
+        q = parse_qs(url.query)
+        quality = q.get("quality", ["medium"])[0]
+        try:
+            size = int(q.get("size", [""])[0])
+        except ValueError:
+            return self._json(400, {"error": "size (bytes) required"})
+        if quality not in QUALITIES:
+            return self._json(400, {"error": f"quality must be one of {QUALITIES}"})
+        if size <= 0 or size > self.max_upload:
+            return self._json(413, {"error": f"upload must be 1..{self.max_upload} bytes"})
+        jid = self.store.new_job(quality)
+        self.store.write(jid, size=size, resumable=True)
+        self._json(201, {"id": jid, "offset": 0})
+
     def do_POST(self):
         url = urlparse(self.path)
+        if url.path.rstrip("/") == "/uploads":
+            if not self._authed():
+                return self._json(401, {"error": "unauthorized"})
+            return self._create_upload(url)
         if url.path.rstrip("/") != "/jobs":
             return self._json(404, {"error": "not found"})
         if not self._authed():

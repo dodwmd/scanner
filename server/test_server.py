@@ -87,6 +87,88 @@ class Flow(Base):
         self.assertEqual(self.req(f"/jobs/{jid}/model.glb")[0], 409)
 
 
+class Resumable(Base):
+    def start(self, data, quality="low"):
+        code, b = self.req(f"/uploads?quality={quality}&size={len(data)}", "POST")
+        self.assertEqual(code, 201)
+        return json.loads(b)["id"]
+
+    def put(self, jid, data, offset, n):
+        return self.req(f"/uploads/{jid}", "PUT", data[offset:offset + n], {"Upload-Offset": str(offset)})
+
+    def test_chunked_upload_to_model(self):
+        data = make_zip()
+        jid = self.start(data)
+        mid = len(data) // 2
+        self.assertEqual(json.loads(self.put(jid, data, 0, mid)[1]), {"offset": mid})
+        self.assertEqual(json.loads(self.req(f"/uploads/{jid}")[1]), {"offset": mid, "size": len(data)})
+        self.assertEqual(json.loads(self.req(f"/jobs/{jid}")[1])["status"], "uploading")
+        code, b = self.put(jid, data, mid, len(data) - mid)
+        self.assertEqual((code, json.loads(b)["complete"]), (200, True))
+        self.assertEqual(self.wait(jid, {"done", "failed"})["status"], "done")
+        self.assertEqual(self.req(f"/jobs/{jid}/model.glb")[1], b"glTF-stub")
+
+    def test_offset_mismatch_reports_real_offset(self):
+        data = make_zip()
+        jid = self.start(data)
+        self.put(jid, data, 0, 10)
+        code, b = self.put(jid, data, 0, 10)  # client thinks nothing arrived
+        self.assertEqual((code, json.loads(b)["offset"]), (409, 10))
+        code, b = self.put(jid, data, 20, 5)  # gap
+        self.assertEqual((code, json.loads(b)["offset"]), (409, 10))
+        self.assertEqual(json.loads(self.put(jid, data, 10, 5)[1]), {"offset": 15})
+
+    def test_survives_server_restart(self):
+        data = make_zip()
+        jid = self.start(data)
+        self.put(jid, data, 0, 20)
+        store2 = server.Store(Path(self.tmp.name) / "data", Path(self.tmp.name) / "p.py")
+        self.assertEqual(store2.read(jid)["status"], "uploading")  # partial upload kept
+        self.assertEqual((store2.dir(jid) / "scan.zip.part").stat().st_size, 20)
+
+    def test_rejections(self):
+        data = make_zip()
+        self.assertEqual(self.req("/uploads?size=abc", "POST")[0], 400)
+        self.assertEqual(self.req("/uploads?size=999999", "POST")[0], 413)  # over max_upload
+        self.assertEqual(self.req("/uploads?size=10&quality=x", "POST")[0], 400)
+        jid = self.start(data)
+        self.assertEqual(self.put(jid, data + b"x" * 5, 0, len(data) + 5)[0], 400)  # exceeds declared size
+        self.assertEqual(self.req("/uploads/0123456789abcdef")[0], 404)
+        bad = b"not a zip at all"
+        jid2 = self.start(bad)
+        self.assertEqual(self.put(jid2, bad, 0, len(bad))[0], 400)
+        self.assertEqual(self.req(f"/jobs/{jid2}")[0], 404)  # bad zip leaves nothing behind
+
+    def test_stale_partial_upload_dropped_on_restart(self):
+        data = make_zip()
+        jid = self.start(data)
+        self.srv.RequestHandlerClass.store.write(jid, created=time.time() - 2 * server.UPLOAD_TTL)
+        store2 = server.Store(Path(self.tmp.name) / "data", Path(self.tmp.name) / "p.py")
+        self.assertIsNone(store2.read(jid))
+
+
+class Delete(Base):
+    def test_delete_job(self):
+        jid = json.loads(self.req("/jobs", "POST", make_zip())[1])["id"]
+        self.wait(jid, {"done"})
+        self.assertEqual(self.req(f"/jobs/{jid}", "DELETE")[0], 200)
+        self.assertEqual(self.req(f"/jobs/{jid}")[0], 404)
+        self.assertFalse((Path(self.tmp.name) / "data" / jid).exists())
+        self.assertEqual(self.req(f"/jobs/{jid}", "DELETE")[0], 404)
+        self.assertEqual(self.req("/jobs/../x", "DELETE")[0], 404)
+
+    def test_cannot_delete_running(self):
+        store = self.srv.RequestHandlerClass.store
+        jid = store.new_job("low")
+        store.write(jid, status="running")
+        self.assertEqual(self.req(f"/jobs/{jid}", "DELETE")[0], 409)
+
+    def test_can_delete_partial_upload(self):
+        store = self.srv.RequestHandlerClass.store
+        jid = store.new_job("low")  # status=uploading
+        self.assertEqual(self.req(f"/jobs/{jid}", "DELETE")[0], 200)
+
+
 class Failure(Base):
     stub = STUB_FAIL
 

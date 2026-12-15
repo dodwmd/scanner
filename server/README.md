@@ -10,7 +10,11 @@ SCANNER_HOST=0.0.0.0 python3 server/server.py  # needs docker + the scanner-pipe
 
 | Route | |
 |---|---|
-| `POST /jobs?quality=low\|medium\|high` | body = scan zip → `202 {"id"}` |
+| `POST /uploads?quality=…&size=N` | start a **resumable** upload → `201 {"id","offset":0}` |
+| `PUT /uploads/<id>` + `Upload-Offset: K` | send bytes K… (≤ 32 MB) → `{"offset"}`; at `offset == size` the job is queued. Wrong K → `409 {"offset"}` |
+| `GET /uploads/<id>` | `{"offset","size"}`: how much the server has, to resume after a drop |
+| `POST /jobs?quality=low\|medium\|high` | single-shot upload, body = scan zip → `202 {"id"}` (no resume) |
+| `DELETE /jobs/<id>` | remove a job and its files (not while running) |
 | `GET /jobs`, `GET /jobs/<id>` | status: `queued` `running` `done` `failed` (+ `stage`, `error`) |
 | `GET /jobs/<id>/model.glb` · `preview.png` · `log` | results |
 | `GET /health` | no auth |
@@ -23,7 +27,8 @@ Env: `SCANNER_DATA` (default `server/data`), `SCANNER_PORT` (8080), `SCANNER_HOS
   deleted when a job finishes.
 - No TLS: put it behind a reverse proxy (Caddy/nginx) for anything beyond a trusted LAN.
   The app allows plain HTTP so a LAN server works, but then the token travels in clear.
-- Nothing prunes old jobs yet.
+- Partial resumable uploads are kept across restarts and dropped after 24 h. Finished jobs are
+  never pruned automatically; delete them from the app's server screen or with `DELETE /jobs/<id>`.
 
 ```bash
 python3 server/test_server.py   # uses a stub pipeline; ~10 s
