@@ -61,6 +61,9 @@ class Store:
 
     def _recover(self):
         for j in sorted(self.list(), key=lambda j: j.get("created", 0)):
+            if j["status"] == "uploading":  # upload never finished (server died mid-transfer)
+                shutil.rmtree(self.dir(j["id"]), ignore_errors=True)
+                continue
             if j["status"] == "running":
                 self.write(j["id"], status="queued")  # interrupted: resume (finished stages are skipped)
                 j["status"] = "queued"

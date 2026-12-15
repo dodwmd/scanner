@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:material_ui/material_ui.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
 
 import 'capture/capture_page.dart';
 import 'capture/export.dart';
@@ -182,6 +183,8 @@ class _ScansPageState extends State<ScansPage> {
     }
     final key = s.dir.path;
     setState(() => _uploading[key] = 0);
+    // A sleeping screen drops the connection mid-upload.
+    await WakelockPlus.enable();
     try {
       final zip = await exportSessionZip(s);
       final id = await ScannerClient(_settings).upload(
@@ -199,6 +202,7 @@ class _ScansPageState extends State<ScansPage> {
     } catch (e) {
       _snack('Upload failed: $e');
     } finally {
+      await WakelockPlus.disable();
       if (mounted) setState(() => _uploading.remove(key));
     }
   }

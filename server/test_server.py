@@ -127,6 +127,16 @@ class Recovery(unittest.TestCase):
                 time.sleep(0.1)
             self.assertEqual(store2.read(jid)["status"], "done")
 
+    def test_unfinished_upload_discarded_on_restart(self):
+        with tempfile.TemporaryDirectory() as t:
+            t = Path(t)
+            (t / "p.py").write_text(STUB_OK)
+            store = server.Store(t / "data", t / "p.py")
+            jid = store.new_job("low")  # status=uploading, never completed
+            store2 = server.Store(t / "data", t / "p.py")
+            self.assertIsNone(store2.read(jid))
+            self.assertFalse(store2.dir(jid).exists())
+
 
 if __name__ == "__main__":
     unittest.main()
