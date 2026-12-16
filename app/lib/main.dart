@@ -12,6 +12,7 @@ import 'capture/session.dart';
 import 'cloud/client.dart';
 import 'cloud/retry.dart';
 import 'cloud/server_page.dart';
+import 'theme.dart';
 import 'viewer/model_page.dart';
 
 void main() => runApp(const ScannerApp());
@@ -22,10 +23,7 @@ class ScannerApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) => MaterialApp(
     title: 'Scanner',
-    theme: ThemeData(
-      colorSchemeSeed: const Color(0xFF2E6B5E),
-      useMaterial3: true,
-    ),
+    theme: buildTheme(),
     home: const ScansPage(),
   );
 }
@@ -313,12 +311,140 @@ class _ScansPageState extends State<ScansPage> with WidgetsBindingObserver {
     }
   }
 
+  /// Colour + short text for the scan's server state.
+  (String, Color, bool) _state(CaptureSession s, JobStatus? job, double? up) {
+    if (up != null) return ('Uploading ${(up * 100).round()}%', Palette.accent, true);
+    final id = s.jobId;
+    if (id != null && _unreachable.contains(id)) {
+      return ('Server unreachable, retrying', Palette.warn, true);
+    }
+    if (job == null) {
+      return id == null ? ('On this phone', Palette.muted, false) : ('Uploaded', Palette.muted, false);
+    }
+    return switch (job.status) {
+      'done' => ('Model ready', Palette.accent, false),
+      'failed' => ('Failed', Palette.bad, false),
+      'uploading' => ('Upload paused', Palette.warn, false),
+      'queued' => ('Queued', Palette.warn, true),
+      _ => (job.stage == null ? 'Processing' : 'Processing · ${job.stage}', Palette.accent, true),
+    };
+  }
+
+  Widget _card(CaptureSession s) {
+    final job = s.jobId == null ? null : _jobs[s.jobId];
+    final up = _uploading[s.dir.path];
+    final blurry = s.photos.where((p) => (p.blurScore ?? 999) < 60).length;
+    final (label, color, busy) = _state(s, job, up);
+    final thumb = s.photos.isEmpty ? null : File('${s.dir.path}/${s.photos.last.file}');
+    final ready = job?.status == 'done';
+    return Container(
+      decoration: BoxDecoration(
+        color: Palette.panel,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: Palette.hairline),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: () async {
+          await Navigator.of(context).push(
+            MaterialPageRoute(builder: (_) => CapturePage(session: s, settings: _settings)),
+          );
+          _reload();
+        },
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            ClipRRect(
+              borderRadius: BorderRadius.circular(12),
+              child: SizedBox(
+                width: 84,
+                height: 84,
+                child: thumb != null && thumb.existsSync()
+                    ? Image.file(thumb, fit: BoxFit.cover, cacheWidth: 240, errorBuilder: (_, _, _) => const _NoThumb())
+                    : const _NoThumb(),
+              ),
+            ),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(s.name, maxLines: 1, overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700, letterSpacing: -0.2)),
+                const SizedBox(height: 4),
+                Text(
+                  '${s.photos.length} photos${blurry > 0 ? '  ·  $blurry soft' : ''}',
+                  style: Theme.of(context).textTheme.labelSmall,
+                ),
+                const SizedBox(height: 8),
+                StatusChip(label, color, busy: busy),
+                if (up != null) ...[
+                  const SizedBox(height: 8),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(4),
+                    child: LinearProgressIndicator(value: up, minHeight: 4),
+                  ),
+                ],
+              ]),
+            ),
+            Column(mainAxisSize: MainAxisSize.min, children: [
+              if (ready)
+                IconButton.filled(
+                  tooltip: 'View 3D model',
+                  style: IconButton.styleFrom(backgroundColor: Palette.accent, foregroundColor: const Color(0xFF04201A)),
+                  icon: const Icon(Icons.view_in_ar),
+                  onPressed: () => _openModel(s),
+                )
+              else
+                IconButton.filledTonal(
+                  tooltip: job?.status == 'uploading'
+                      ? 'Resume upload'
+                      : s.jobId == null
+                          ? 'Upload for reconstruction'
+                          : 'Upload again',
+                  icon: const Icon(Icons.cloud_upload_outlined),
+                  onPressed: s.photos.isEmpty || up != null || (job?.isProcessing ?? false) ? null : () => _upload(s),
+                ),
+              PopupMenuButton<String>(
+                tooltip: 'More',
+                icon: const Icon(Icons.more_horiz, color: Palette.muted),
+                onSelected: (v) async {
+                  switch (v) {
+                    case 'retry':
+                      final id = s.jobId!;
+                      if (await retryFailedJob(context, ScannerClient(_settings), id, job?.error)) {
+                        setState(() => _jobs.remove(id));
+                        _refreshJobs();
+                      }
+                    case 'export':
+                      _export(s);
+                    case 'delete':
+                      _delete(s);
+                  }
+                },
+                itemBuilder: (_) => [
+                  if (job?.status == 'failed')
+                    const PopupMenuItem(value: 'retry', child: Text('Retry on server')),
+                  if (s.photos.isNotEmpty) const PopupMenuItem(value: 'export', child: Text('Export zip')),
+                  const PopupMenuItem(value: 'delete', child: Text('Delete')),
+                ],
+              ),
+            ]),
+          ]),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final sessions = _sessions;
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Scans'),
+        titleSpacing: 16,
+        title: const Row(mainAxisSize: MainAxisSize.min, children: [
+          MeshMark(size: 28),
+          SizedBox(width: 10),
+          Text('Scanner'),
+        ]),
         actions: [
           IconButton(
             tooltip: 'Models on the server',
@@ -327,9 +453,10 @@ class _ScansPageState extends State<ScansPage> with WidgetsBindingObserver {
           ),
           IconButton(
             tooltip: 'Server settings',
-            icon: const Icon(Icons.cloud_outlined),
+            icon: const Icon(Icons.tune),
             onPressed: _editSettings,
           ),
+          const SizedBox(width: 4),
         ],
       ),
       floatingActionButton: FloatingActionButton.extended(
@@ -340,99 +467,37 @@ class _ScansPageState extends State<ScansPage> with WidgetsBindingObserver {
       body: sessions == null
           ? const Center(child: CircularProgressIndicator())
           : sessions.isEmpty
-          ? const Center(
-              child: Text(
-                'No scans yet.\nTap "New scan" and walk around the space.',
-                textAlign: TextAlign.center,
-              ),
-            )
-          : ListView.separated(
-              itemCount: sessions.length,
-              separatorBuilder: (_, _) => const Divider(height: 1),
-              itemBuilder: (_, i) {
-                final s = sessions[i];
-                final blurry = s.photos
-                    .where((p) => (p.blurScore ?? 999) < 60)
-                    .length;
-                final job = s.jobId == null ? null : _jobs[s.jobId];
-                final up = _uploading[s.dir.path];
-                final photos =
-                    '${s.photos.length} photos${blurry > 0 ? ' · $blurry possibly blurry' : ''}';
-                return ListTile(
-                  title: Text(s.name),
-                  subtitle: Text(
-                    [
-                      photos,
-                      if (up != null)
-                        'Uploading ${(up * 100).round()}%'
-                      else if (s.jobId != null && _unreachable.contains(s.jobId))
-                        'Can\'t reach the server; retrying…${job == null ? '' : '\nLast known: ${job.label}'}'
-                      else if (job != null)
-                        job.label
-                      else if (s.jobId != null)
-                        'Uploaded',
-                    ].join('\n'),
+              ? Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(32),
+                    child: Column(mainAxisSize: MainAxisSize.min, children: [
+                      const MeshMark(size: 160),
+                      const SizedBox(height: 24),
+                      const Text('Scan a space', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700, letterSpacing: -0.3)),
+                      const SizedBox(height: 8),
+                      const Text(
+                        'Walk around and let Auto take the photos. Check coverage to see the gaps before you build the model.',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(color: Palette.muted, height: 1.4),
+                      ),
+                    ]),
                   ),
-                  isThreeLine: up != null || s.jobId != null,
-                  trailing: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      if (job?.status == 'done')
-                        IconButton(
-                          tooltip: 'View 3D model',
-                          icon: const Icon(Icons.view_in_ar),
-                          onPressed: () => _openModel(s),
-                        )
-                      else
-                        IconButton(
-                          tooltip: job?.status == 'uploading'
-                              ? 'Resume upload'
-                              : s.jobId == null
-                              ? 'Upload for reconstruction'
-                              : 'Upload again',
-                          icon: const Icon(Icons.cloud_upload_outlined),
-                          onPressed:
-                              s.photos.isEmpty ||
-                                  up != null ||
-                                  (job?.isProcessing ?? false)
-                              ? null
-                              : () => _upload(s),
-                        ),
-                      if (job?.status == 'failed')
-                        IconButton(
-                          tooltip: 'Retry on server',
-                          icon: const Icon(Icons.replay),
-                          onPressed: () async {
-                            final id = s.jobId!;
-                            if (await retryFailedJob(context, ScannerClient(_settings), id, job!.error)) {
-                              setState(() => _jobs.remove(id)); // forget the old failure; poll shows the new state
-                              _refreshJobs();
-                            }
-                          },
-                        ),
-                      IconButton(
-                        tooltip: 'Export zip',
-                        icon: const Icon(Icons.ios_share),
-                        onPressed: s.photos.isEmpty ? null : () => _export(s),
-                      ),
-                      IconButton(
-                        tooltip: 'Delete',
-                        icon: const Icon(Icons.delete_outline),
-                        onPressed: () => _delete(s),
-                      ),
-                    ],
-                  ),
-                  onTap: () async {
-                    await Navigator.of(context).push(
-                      MaterialPageRoute(
-                        builder: (_) => CapturePage(session: s, settings: _settings),
-                      ),
-                    );
-                    _reload();
-                  },
-                );
-              },
-            ),
+                )
+              : ListView.separated(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 96),
+                  itemCount: sessions.length,
+                  separatorBuilder: (_, _) => const SizedBox(height: 12),
+                  itemBuilder: (_, i) => _card(sessions[i]),
+                ),
     );
   }
+}
+
+class _NoThumb extends StatelessWidget {
+  const _NoThumb();
+  @override
+  Widget build(BuildContext context) => const ColoredBox(
+        color: Palette.raised,
+        child: Center(child: Icon(Icons.image_outlined, color: Palette.muted)),
+      );
 }

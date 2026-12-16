@@ -11,6 +11,7 @@ import 'package:sensors_plus/sensors_plus.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../cloud/client.dart';
+import '../theme.dart';
 import 'auto.dart';
 import 'coverage_check.dart';
 import 'orientation.dart';
@@ -207,7 +208,8 @@ class _CapturePageState extends State<CapturePage> {
     return Scaffold(
       backgroundColor: Colors.black,
       appBar: AppBar(
-        title: Text('${s.photos.length} photos'),
+        backgroundColor: Palette.bg,
+        title: const Text('Capture'),
         actions: [
           IconButton(
             tooltip: 'Check coverage (pink = gaps)',
@@ -234,31 +236,61 @@ class _CapturePageState extends State<CapturePage> {
                     ]),
                   ),
                   Container(
-                    color: Colors.black,
-                    padding: const EdgeInsets.symmetric(vertical: 16),
-                    child: Stack(alignment: Alignment.center, children: [
-                      GestureDetector(
-                        onTap: _auto ? null : _shoot,
-                        child: Container(
-                          width: 72,
-                          height: 72,
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            color: _auto ? Colors.grey.shade800 : (_busy ? Colors.grey : (moving ? Colors.orange : Colors.white)),
-                            border: Border.all(color: Colors.white54, width: 4),
+                    decoration: const BoxDecoration(
+                      color: Palette.bg,
+                      border: Border(top: BorderSide(color: Palette.hairline)),
+                    ),
+                    padding: const EdgeInsets.fromLTRB(20, 14, 20, 18),
+                    child: Row(children: [
+                      Expanded(
+                        child: Align(
+                          alignment: Alignment.centerLeft,
+                          child: OutlinedButton.icon(
+                            onPressed: _toggleAuto,
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: _auto ? const Color(0xFF04201A) : Palette.accent,
+                              backgroundColor: _auto ? Palette.accent : Colors.transparent,
+                              side: const BorderSide(color: Palette.accent),
+                              shape: const StadiumBorder(),
+                            ),
+                            icon: Icon(_auto ? Icons.stop_rounded : Icons.auto_mode, size: 20),
+                            label: Text(_auto ? 'Stop' : 'Auto'),
                           ),
                         ),
                       ),
-                      Align(
-                        alignment: Alignment.centerRight,
-                        child: Padding(
-                          padding: const EdgeInsets.only(right: 16),
-                          child: FilledButton.icon(
-                            onPressed: _toggleAuto,
-                            style: FilledButton.styleFrom(backgroundColor: _auto ? Colors.red : Colors.teal),
-                            icon: Icon(_auto ? Icons.stop : Icons.play_arrow),
-                            label: Text(_auto ? 'Stop' : 'Auto'),
+                      GestureDetector(
+                        onTap: _auto ? null : _shoot,
+                        child: Container(
+                          width: 76,
+                          height: 76,
+                          padding: const EdgeInsets.all(5),
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            border: Border.all(color: _auto ? Palette.muted : Colors.white, width: 3),
                           ),
+                          child: AnimatedContainer(
+                            duration: const Duration(milliseconds: 120),
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: _auto
+                                  ? Palette.raised
+                                  : (_busy ? Palette.muted : (moving ? Palette.warn : Colors.white)),
+                            ),
+                          ),
+                        ),
+                      ),
+                      Expanded(
+                        child: Align(
+                          alignment: Alignment.centerRight,
+                          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.end, children: [
+                            Text('${s.photos.length}',
+                                style: const TextStyle(
+                                  fontSize: 26,
+                                  fontWeight: FontWeight.w700,
+                                  fontFeatures: [FontFeature.tabularFigures()],
+                                )),
+                            Text('photos', style: Theme.of(context).textTheme.labelSmall),
+                          ]),
                         ),
                       ),
                     ]),
@@ -277,16 +309,25 @@ class _Hud extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final lines = <String>[
-      if (auto && !moving) 'Auto capture: turn slowly or walk',
+      if (auto && !moving) 'Auto: turn slowly or walk',
       if (moving) 'Hold steady',
       ?msg,
-      if (heading == null) 'No compass yet – coverage ring is off',
+      if (heading == null) 'No compass yet, coverage ring is off',
     ];
     if (lines.isEmpty) return const SizedBox.shrink();
+    final hot = bad || moving;
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-      decoration: BoxDecoration(color: (bad || moving) ? Colors.orange.withValues(alpha: 0.9) : Colors.black54, borderRadius: BorderRadius.circular(8)),
-      child: Text(lines.join('\n'), textAlign: TextAlign.center, style: const TextStyle(color: Colors.white)),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+      decoration: BoxDecoration(
+        color: hot ? Palette.warn.withValues(alpha: 0.92) : const Color(0xCC0E1012),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: hot ? Palette.warn : Palette.hairline),
+      ),
+      child: Text(
+        lines.join('\n'),
+        textAlign: TextAlign.center,
+        style: TextStyle(color: hot ? const Color(0xFF1A1200) : Palette.text, fontWeight: FontWeight.w600, fontSize: 13),
+      ),
     );
   }
 }
@@ -314,19 +355,21 @@ class _RingPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final c = size.center(Offset.zero);
     final r = size.width / 2 - 6;
-    canvas.drawCircle(c, r + 6, Paint()..color = Colors.black45);
+    canvas.drawCircle(c, r + 6, Paint()..color = const Color(0xCC0E1012));
+    canvas.drawCircle(c, r + 6, Paint()..style = PaintingStyle.stroke..strokeWidth = 1..color = Palette.hairline);
     final step = 2 * math.pi / cov.bins;
     for (var i = 0; i < cov.bins; i++) {
       final paint = Paint()
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 8
-        ..color = cov.count(i) > 0 ? Colors.greenAccent : Colors.white24;
+        ..strokeWidth = 7
+        ..strokeCap = StrokeCap.round
+        ..color = cov.count(i) > 0 ? Palette.accent : const Color(0x33FFFFFF);
       // sector 0 is centred on north (up)
       canvas.drawArc(Rect.fromCircle(center: c, radius: r), -math.pi / 2 + i * step - step / 2 + 0.03, step - 0.06, false, paint);
     }
     if (heading != null) {
       final a = heading! * math.pi / 180 - math.pi / 2;
-      canvas.drawLine(c, c + Offset(math.cos(a), math.sin(a)) * (r - 8), Paint()..color = Colors.white..strokeWidth = 3);
+      canvas.drawLine(c, c + Offset(math.cos(a), math.sin(a)) * (r - 8), Paint()..color = Colors.white..strokeWidth = 2.5..strokeCap = StrokeCap.round);
     }
   }
 

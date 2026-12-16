@@ -4,6 +4,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:model_viewer_plus/model_viewer_plus.dart';
 import 'package:share_plus/share_plus.dart';
 
+import '../theme.dart';
+
 /// Orbit/zoom viewer for a reconstructed GLB. Uses model-viewer (bundled JS, served
 /// from a local HTTP server inside the app), so it works offline once downloaded.
 class ModelPage extends StatelessWidget {
@@ -36,7 +38,7 @@ class ModelPage extends StatelessWidget {
               alt: title,
               cameraControls: true,
               autoRotate: false,
-              backgroundColor: const Color(0xFF1B1F1E),
+              backgroundColor: Palette.bg,
               interactionPrompt: InteractionPrompt.none,
             ),
             if (coverage != null)
@@ -53,17 +55,36 @@ class _Legend extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     String pct(String k) => '${(c[k] as num?)?.round() ?? '?'}%';
-    return Card(
-      color: Colors.black87,
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Text(
-          'Good ${pct('good_pct')} · weak ${pct('weak_pct')} · gaps ${pct('gap_pct')}\n'
-          'Pink = holes or too few angles. Go there and take more photos '
-          'from different spots, then check again.',
-          style: const TextStyle(color: Colors.white),
-        ),
+    Widget stat(Color color, String label, String v) => Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Row(children: [
+              Container(width: 8, height: 8, decoration: BoxDecoration(color: color, shape: BoxShape.circle)),
+              const SizedBox(width: 6),
+              Text(label, style: const TextStyle(color: Palette.muted, fontSize: 12)),
+            ]),
+            const SizedBox(height: 2),
+            Text(v, style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w700, fontFeatures: [FontFeature.tabularFigures()])),
+          ]),
+        );
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: const Color(0xE6101316),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: Palette.hairline),
       ),
+      child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
+          stat(Palette.accent, 'Covered', pct('good_pct')),
+          stat(Palette.warn, 'Weak', pct('weak_pct')),
+          stat(Palette.gap, 'Gaps', pct('gap_pct')),
+        ]),
+        const SizedBox(height: 10),
+        const Text(
+          'Pink marks holes and surfaces with too few angles. Take photos of them from different spots, then check again.',
+          style: TextStyle(color: Palette.muted, fontSize: 12.5, height: 1.35),
+        ),
+      ]),
     );
   }
 }
