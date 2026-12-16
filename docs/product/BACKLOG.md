@@ -112,6 +112,9 @@ Fault-injected on the emulator against the stub server. Before: a revoked token 
 ### B-34 Large-text pass  P2 S  [done]
 Checked at 180% system font scale on the emulator: scan list, capture, viewer, server settings, About. Fixes: status chips wrap to two lines instead of cutting "Not on the server any more"; the insecure-HTTP hint in server settings shows up to four lines. Not checked at large text: onboarding, coverage-check sheet, server screen.
 
+### B-35 Restarting the server must not orphan a running build  P0 S  [done]
+Bug found on the real server: restarting server.py during a build left the old pipeline (and its container) running, and recovery re-queued the job, so two pipelines wrote the same work dir. Fix: the pipeline starts in its own process group and its pid/pgid are recorded in job.json; SIGTERM/SIGINT stops the group, stops containers labelled `scanner-job=<id>` (the pipeline adds the label from the SCANNER_JOB env var) and re-queues the job; recovery kills a still-alive recorded pipeline before re-queueing, only if /proc cmdline names that job's directory (pid-reuse guard). Tests with a sleeping stub (process group and child killed, bystander with a reused pid untouched, real SIGTERM run by hand). Not verified: a real podman container being stopped by label (no container run in tests); builds already running from before this change have no recorded pid, so the first restart onto this version cannot clean them up.
+
 ### B-15 Account + purchase flow  P2 L  (deferred: no monetisation yet)
 
 ### B-16 Store listing assets  P0 M  [drafted: see STORE_LISTING.md]

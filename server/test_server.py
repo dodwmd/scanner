@@ -1,4 +1,4 @@
-import io, json, sys, tempfile, textwrap, threading, time, unittest, urllib.error, urllib.request, zipfile
+import io, json, os, subprocess, sys, tempfile, textwrap, threading, time, unittest, urllib.error, urllib.request, zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -252,6 +252,107 @@ class Retry(Base):
         self.assertEqual(self.req("/jobs/0123456789abcdef/retry", "POST")[0], 404)
         store.write(jid, status="failed")
         self.assertEqual(self.req(f"/jobs/{jid}/retry", "POST")[0], 409)  # no scan.zip left
+
+
+STUB_SLOW = textwrap.dedent("""
+    import subprocess, sys, time
+    from pathlib import Path
+    work = Path(sys.argv[2]); work.mkdir(parents=True, exist_ok=True)
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)", "slowchild-marker"])
+    (work / "child.pid").write_text(str(child.pid))
+    print("$ colmap mapper", flush=True)
+    time.sleep(600)
+""")
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    try:  # a zombie still answers kill(0)
+        return Path(f"/proc/{pid}/stat").read_text().split(")")[-1].split()[0] != "Z"
+    except OSError:
+        return False
+
+
+class Orphans(unittest.TestCase):
+    """A restart must never leave the old pipeline running next to the re-queued one."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.t = Path(self.tmp.name)
+        (self.t / "p.py").write_text(STUB_SLOW)
+
+    def tearDown(self):
+        for st in (getattr(self, "store2", None), self.store):
+            if st:
+                st.stopping = True
+        for j in self.store.list():
+            for k in ("pid", "pgid"):
+                try:
+                    os.killpg(j[k], 9)
+                except (OSError, KeyError, TypeError):
+                    pass
+        self.tmp.cleanup()
+
+    def start_job(self):
+        self.store = server.Store(self.t / "data", self.t / "p.py")
+        jid = self.store.new_job("low")
+        (self.store.dir(jid) / "scan.zip").write_bytes(make_zip())
+        self.store.enqueue(jid)
+        for _ in range(100):
+            j = self.store.read(jid)
+            if j.get("pid") and (self.store.dir(jid) / "work" / "child.pid").exists():
+                return jid, j, int((self.store.dir(jid) / "work" / "child.pid").read_text())
+            time.sleep(0.1)
+        self.fail("pipeline did not start")
+
+    def test_pid_is_recorded_in_its_own_group(self):
+        jid, j, child = self.start_job()
+        self.assertEqual(j["pgid"], j["pid"])
+        self.assertTrue(alive(j["pid"]))
+        self.assertTrue(self.store._is_our_pipeline(jid, j["pid"]))
+        self.assertFalse(self.store._is_our_pipeline(jid, os.getpid()))  # pid reuse guard
+        self.assertFalse(self.store._is_our_pipeline("0" * 16, j["pid"]))
+
+    def test_shutdown_kills_the_pipeline_and_its_children_and_requeues(self):
+        jid, j, child = self.start_job()
+        self.store.shutdown()
+        time.sleep(0.5)
+        self.assertFalse(alive(j["pid"]))
+        self.assertFalse(alive(child))
+        after = self.store.read(jid)
+        self.assertEqual(after["status"], "queued")
+        self.assertIsNone(after["pid"])
+
+    def test_recovery_kills_a_surviving_old_pipeline_before_requeueing(self):
+        jid, j, child = self.start_job()
+        # simulate a hard restart: the old server is gone but its pipeline lives on, job.json says running
+        self.store.stopping = True
+        self.store2 = server.Store(self.t / "data", self.t / "p.py")
+        time.sleep(0.5)
+        self.assertFalse(alive(j["pid"]))
+        self.assertFalse(alive(child))
+        j2 = self.store2.read(jid)
+        self.assertNotEqual(j2.get("pid"), j["pid"])  # re-queued and (at most) restarted exactly once
+        self.store2.shutdown()
+
+    def test_recovery_never_kills_an_unrelated_process_with_a_reused_pid(self):
+        bystander = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True)
+        try:
+            jid = "ab" * 8
+            (self.t / "data" / jid).mkdir(parents=True)
+            (self.t / "data" / jid / "scan.zip").write_bytes(make_zip())
+            (self.t / "data" / jid / "job.json").write_text(json.dumps(
+                {"id": jid, "status": "running", "quality": "low", "created": time.time(),
+                 "pid": bystander.pid, "pgid": bystander.pid}))
+            self.store = server.Store(self.t / "data", self.t / "p.py")
+            time.sleep(0.5)
+            self.assertIsNone(bystander.poll())  # still running
+        finally:
+            bystander.kill()
+            bystander.wait()
 
 
 class Eta(unittest.TestCase):

@@ -63,6 +63,8 @@ def run(tool, args, mounts, gpu, force_docker=False):
         cmd = ["docker", "run", "--rm", "-u", f"{os.getuid()}:{os.getgid()}"]
         if rootless_podman():
             cmd.append("--userns=keep-id")  # else mounted dirs are unwritable
+        if os.environ.get("SCANNER_JOB"):  # set by the job server: lets it find and stop this container
+            cmd += ["--label", f"scanner-job={os.environ['SCANNER_JOB']}"]
         if gpu:
             cmd += ["--gpus", "all"]
         for m in sorted({str(Path(m).resolve()) for m in mounts}):

@@ -28,7 +28,7 @@ SCANNER_PIPELINE (default ../pipeline/reconstruct.py), SCANNER_PORT (8080),
 SCANNER_HOST (127.0.0.1; use 0.0.0.0 behind a TLS proxy).
 Jobs run one at a time; state lives in <data>/<id>/job.json and survives restarts.
 """
-import hmac, json, os, queue, re, secrets, shutil, subprocess, sys, threading, time, zipfile
+import hmac, json, os, queue, re, secrets, shutil, signal, subprocess, sys, threading, time, zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
@@ -52,6 +52,7 @@ class Store:
         self.data.mkdir(parents=True, exist_ok=True)
         self.q = queue.Queue()
         self.lock = threading.Lock()
+        self.stopping = False
         self._recover()
         threading.Thread(target=self._worker, daemon=True).start()
 
@@ -84,10 +85,64 @@ class Store:
                     shutil.rmtree(self.dir(j["id"]), ignore_errors=True)
                 continue
             if j["status"] == "running":
-                self.write(j["id"], status="queued")  # interrupted: resume (finished stages are skipped)
+                # a pipeline from before the restart may still be alive: two on one work dir corrupt it
+                self.stop_pipeline(j["id"], j)
+                self.write(j["id"], status="queued", pid=None, pgid=None)  # interrupted: resume (finished stages are skipped)
                 j["status"] = "queued"
             if j["status"] == "queued":
                 self.q.put(j["id"])
+
+    def _is_our_pipeline(self, jid, pid):
+        """True only if `pid` is alive and its command line names this job's directory (guards pid reuse)."""
+        if not isinstance(pid, int) or pid <= 1:
+            return False
+        try:
+            raw = Path(f"/proc/{pid}/cmdline").read_bytes()
+        except OSError:
+            try:
+                raw = subprocess.run(["ps", "-o", "args=", "-p", str(pid)], capture_output=True).stdout
+            except OSError:
+                return False
+        return str(self.dir(jid)).encode() in raw
+
+    def stop_pipeline(self, jid, job=None, grace=10.0):
+        """Terminate the pipeline recorded for this job (whole process group), then its containers."""
+        job = job or self.read(jid) or {}
+        pid, pgid = job.get("pid"), job.get("pgid") or job.get("pid")
+        if self._is_our_pipeline(jid, pid):
+            for sig in (signal.SIGTERM, signal.SIGKILL):
+                try:
+                    os.killpg(pgid, sig)
+                except (ProcessLookupError, PermissionError):
+                    break
+                end = time.time() + (grace if sig == signal.SIGTERM else 3)
+                while time.time() < end and self._is_our_pipeline(jid, pid):
+                    time.sleep(0.1)
+                if not self._is_our_pipeline(jid, pid):
+                    break
+        self._stop_containers(jid)
+
+    @staticmethod
+    def _stop_containers(jid):
+        """Stop containers the pipeline started for this job (labelled scanner-job=<id>)."""
+        docker = shutil.which("docker")
+        if not docker:
+            return
+        try:
+            ids = subprocess.run([docker, "ps", "-q", "--filter", f"label=scanner-job={jid}"],
+                                 capture_output=True, text=True, timeout=20).stdout.split()
+            if ids:
+                subprocess.run([docker, "stop", "-t", "5", *ids], capture_output=True, timeout=60)
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+    def shutdown(self):
+        """Stop the running pipeline so a restart does not orphan it; the job resumes on the next start."""
+        self.stopping = True
+        for j in self.list():
+            if j["status"] == "running":
+                self.stop_pipeline(j["id"], j)
+                self.write(j["id"], status="queued", pid=None, pgid=None)
 
     def history(self):
         try:
@@ -155,6 +210,8 @@ class Store:
     def _worker(self):
         while True:
             jid = self.q.get()
+            if self.stopping:
+                continue
             try:
                 self._run(jid)
             except Exception as e:  # never let the worker die
@@ -170,7 +227,9 @@ class Store:
         cmd = [sys.executable, str(self.pipeline), str(d / "scan.zip"), str(d / "work"),
                "--quality", job["quality"], "--preview"]
         with open(d / "log.txt", "ab") as log:
-            p = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT)
+            env = {**os.environ, "SCANNER_JOB": jid}  # the pipeline labels its containers with this
+            p = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, env=env, start_new_session=True)
+            self.write(jid, pid=p.pid, pgid=p.pid)
             stages, cur, cur_start = [], None, time.time()
             while p.poll() is None:
                 st = self._stage(d / "log.txt")
@@ -183,6 +242,8 @@ class Store:
                 time.sleep(2)
             if cur:
                 stages.append([cur, round(time.time() - cur_start, 1)])
+        if self.stopping:  # server is shutting down: shutdown() already re-queued the job
+            return
         model = d / "work" / "model.glb"
         if p.returncode == 0 and model.exists():
             try:  # written by the "check" quality: how much of the mesh the photos cover
@@ -197,14 +258,14 @@ class Store:
             obj = d / "work" / "model_obj.zip"
             if photos and stages and "=== retry" not in (d / "log.txt").read_text(errors="replace"):
                 self.record_history({"quality": job["quality"], "photos": photos, "stages": stages})
-            self.write(jid, status="done", eta=None, finished=time.time(), stage="done", coverage=coverage,
+            self.write(jid, status="done", eta=None, pid=None, pgid=None, finished=time.time(), stage="done", coverage=coverage,
                        report=report, size=model.stat().st_size,
                        small_size=small.stat().st_size if small.exists() else None,
                        obj_size=obj.stat().st_size if obj.exists() else None,
                        has_preview=(d / "work" / "preview.png").exists())
             shutil.rmtree(d / "work" / "mvs", ignore_errors=True)  # big intermediates
         else:
-            self.write(jid, status="failed", finished=time.time(), eta=None,
+            self.write(jid, status="failed", finished=time.time(), eta=None, pid=None, pgid=None,
                        error=self._error(d / "log.txt", p.returncode))
 
     @staticmethod
@@ -513,8 +574,17 @@ def main():
         float(os.environ.get("SCANNER_RETENTION_DAYS", "0")))
     if not os.environ.get("SCANNER_TOKEN"):
         print("WARNING: SCANNER_TOKEN not set; the API is unauthenticated", file=sys.stderr)
+    def stop(signum, _frame):
+        print(f"signal {signum}: stopping the running build and shutting down", file=sys.stderr)
+        threading.Thread(target=srv.shutdown, daemon=True).start()
+
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
     print(f"listening on {srv.server_address[0]}:{srv.server_address[1]}", file=sys.stderr)
-    srv.serve_forever()
+    try:
+        srv.serve_forever()
+    finally:
+        srv.RequestHandlerClass.store.shutdown()
 
 
 if __name__ == "__main__":
