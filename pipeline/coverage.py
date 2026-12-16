@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Colour a coarse mesh by how well the photos cover it. Runs inside the image.
 
-Usage: coverage.py UNDISTORTED_DIR MESH.ply OUT.glb
+Usage: coverage.py UNDISTORTED_DIR MESH.ply OUT.glb [SESSION.json]
 
 Reads the COLMAP model in UNDISTORTED_DIR/sparse (cameras.bin, images.bin) and, for every
 mesh vertex, counts the photos that see it from a usable angle. Vertices are coloured
@@ -125,6 +125,88 @@ def boundary_vertices(faces):
     return np.unique(uniq[c == 1].ravel())
 
 
+MIN_FIT_IMAGES, MIN_FIT_R = 15, 0.85
+WINDS = ["north", "north-east", "east", "south-east", "south", "south-west", "west", "north-west"]
+
+
+def compass_frame(images, headings):
+    """Relate the SfM frame to the real world using the compass headings the phone recorded.
+
+    SfM coordinates are arbitrary, so: "up" is the normal of the plane that the cameras' viewing
+    directions lie in (people turn about a vertical axis), signed so image-down points down; then
+    the horizontal azimuth of each camera is compared with its recorded heading. One offset fits
+    all of them if the model and the compass agree. Returns None when they do not (too few photos,
+    scattered fit), in which case the app falls back to generic advice. R is the circular
+    resultant length of the residuals: 1 = perfect, 0 = no relation."""
+    rows = [(rotation(q), headings.get(name)) for name, q, _t, _c in images]
+    rows = [(R, h) for R, h in rows if h is not None]
+    if len(rows) < MIN_FIT_IMAGES:
+        return None
+    view = np.array([R[2] for R, _ in rows])
+    down = np.array([R[1] for R, _ in rows])
+    head = np.array([h for _, h in rows], float)
+    up = np.linalg.svd(view, full_matrices=False)[2][2]
+    if (-down.mean(axis=0)) @ up < 0:
+        up = -up
+    e1 = np.cross(up, [1.0, 0.0, 0.0])
+    if np.linalg.norm(e1) < 0.1:
+        e1 = np.cross(up, [0.0, 1.0, 0.0])
+    e1 /= np.linalg.norm(e1)
+    e2 = np.cross(up, e1)
+    az = np.degrees(np.arctan2(view @ e2, view @ e1))
+    r = np.exp(1j * np.radians(head + az)).mean()
+    if abs(r) < MIN_FIT_R:
+        return None
+    return {"up": up, "e1": e1, "e2": e2, "offset": float(np.degrees(np.angle(r))), "fit": float(abs(r))}
+
+
+def bearing_of(frame, direction):
+    """Compass bearing (0 = north, clockwise) of a direction given in SfM coordinates."""
+    az = np.degrees(np.arctan2(direction @ frame["e2"], direction @ frame["e1"]))
+    return float((frame["offset"] - az) % 360)
+
+
+def wind(bearing):
+    return WINDS[int(((bearing + 22.5) % 360) // 45)]
+
+
+def gap_clusters(centres, normals, gap, edges, frame, origin, heights, top=4, min_share=1.0):
+    """The biggest connected patches of gap faces, located from [origin] (the middle of the walk).
+
+    centres/normals: per face; gap: bool per face; edges: (n, 2) pairs of adjacent faces;
+    heights: per-vertex height along 'up' (to say how high a patch is relative to the model).
+    Returns [{bearing, direction, height, surface, share}] biggest first; share is % of all faces."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    idx = np.nonzero(gap)[0]
+    if not len(idx):
+        return []
+    remap = np.full(len(gap), -1)
+    remap[idx] = np.arange(len(idx))
+    keep = gap[edges[:, 0]] & gap[edges[:, 1]]
+    a, b = remap[edges[keep, 0]], remap[edges[keep, 1]]
+    n = len(idx)
+    _, label = connected_components(coo_matrix((np.ones(len(a)), (a, b)), shape=(n, n)), directed=False)
+    lo, hi = np.percentile(heights, [2, 98])
+    out = []
+    for lab in np.unique(label):
+        members = idx[label == lab]
+        share = 100.0 * len(members) / len(gap)
+        if share < min_share:
+            continue
+        c = centres[members].mean(axis=0)
+        nrm = normals[members].mean(axis=0)
+        frac = float(np.clip(((c @ frame["up"]) - lo) / max(hi - lo, 1e-9), 0, 1))
+        flat = abs(nrm @ frame["up"]) / max(np.linalg.norm(nrm), 1e-9) > 0.75
+        surface = ("floor" if frac < 0.5 else "ceiling") if flat else "wall"
+        height = "low" if frac < 0.33 else ("high" if frac > 0.67 else "middle")
+        b = bearing_of(frame, c - origin)
+        out.append({"bearing": round(b), "direction": wind(b), "height": height,
+                    "surface": surface, "share": round(share, 1)})
+    out.sort(key=lambda g: -g["share"])
+    return out[:top]
+
+
 def main():
     import trimesh
     from PIL import Image
@@ -157,7 +239,24 @@ def main():
     faces = np.asarray(mesh.faces)
     grade[border] = 0  # a hole's rim counts as a gap in the totals too
     fgrade = grade[faces].min(axis=1)
+    gaps = None
+    if len(sys.argv) > 4:
+        try:
+            sess = json.loads(Path(sys.argv[4]).read_text())
+            headings = {Path(p["file"]).name: p.get("heading") for p in sess.get("photos", [])}
+            frame = compass_frame(images, headings)
+        except (OSError, ValueError, KeyError):
+            frame = None
+        if frame is not None:
+            origin = np.mean([-rotation(q).T @ t for _, q, t, _ in images], axis=0)
+            fc = verts[faces].mean(axis=1)
+            gaps = gap_clusters(fc, np.asarray(mesh.face_normals, float), fgrade == 0,
+                                np.asarray(mesh.face_adjacency), frame, origin, verts @ frame["up"])
+            print(f"compass fit R={frame['fit']:.2f}; {len(gaps)} gap patches")
+        else:
+            print("compass fit too weak for gap bearings")
     summary = {
+        "gaps": gaps,
         "photos": len(images), "vertices": len(verts),
         "good_pct": round(100 * float((fgrade == 2).mean()), 1),
         "weak_pct": round(100 * float((fgrade == 1).mean()), 1),

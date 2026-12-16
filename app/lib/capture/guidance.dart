@@ -35,12 +35,49 @@ List<String> emptyDirections(HeadingCoverage c) {
 String _list(List<String> xs) =>
     xs.length <= 1 ? xs.join() : '${xs.sublist(0, xs.length - 1).join(', ')} and ${xs.last}';
 
+/// A patch of missing coverage located by the server: compass bearing from the middle of the
+/// walk, how high it is, and what kind of surface it is.
+class GapSpot {
+  const GapSpot({required this.bearing, required this.direction, required this.height, required this.surface});
+  final int bearing;
+  final String direction, height, surface;
+
+  /// "the floor to the east", "the north-west side, high up".
+  String get phrase => switch (surface) {
+        'floor' => 'the floor to the $direction',
+        'ceiling' => 'the ceiling to the $direction',
+        _ => 'the $direction side, ${switch (height) { 'high' => 'high up', 'low' => 'low down', _ => 'at mid height' }}',
+      };
+
+  static GapSpot? fromJson(Object? j) {
+    if (j is! Map || j['bearing'] is! num) return null;
+    return GapSpot(
+      bearing: (j['bearing'] as num).round() % 360,
+      direction: j['direction'] as String? ?? '',
+      height: j['height'] as String? ?? 'middle',
+      surface: j['surface'] as String? ?? 'wall',
+    );
+  }
+}
+
+/// The server's located gap patches (biggest first), empty when it could not place them.
+List<GapSpot> gapSpots(Map<String, dynamic>? coverage) {
+  final raw = coverage?['gaps'];
+  if (raw is! List) return const [];
+  return [for (final g in raw) ?GapSpot.fromJson(g)];
+}
+
 /// [coverage] is the server's {good_pct, weak_pct, gap_pct}; [heading] the capture's compass coverage.
 CoverageAdvice adviceFor(Map<String, dynamic>? coverage, HeadingCoverage heading) {
   final gap = (coverage?['gap_pct'] as num?)?.toDouble();
   final weak = (coverage?['weak_pct'] as num?)?.toDouble() ?? 0;
   final missing = emptyDirections(heading);
   final where = missing.isEmpty ? '' : ' You have no photos facing ${_list(missing)}.';
+  final spots = gapSpots(coverage);
+  final target = spots.isEmpty
+      ? null
+      : 'Biggest gaps: ${_list([for (final g in spots.take(3)) g.phrase])}. Stand in the middle, point the camera '
+          'there and take 3 to 5 photos from different spots. Pink dots on the capture ring show the directions.';
   if (gap == null) {
     return CoverageAdvice(
       'Coverage check done',
@@ -57,14 +94,16 @@ CoverageAdvice adviceFor(Map<String, dynamic>? coverage, HeadingCoverage heading
   if (gap < 15) {
     return CoverageAdvice(
       'A few gaps',
-      'Walk to the pink areas and take 3 to 5 photos of each from different spots, '
-          'moving sideways between shots.$where',
+      target ??
+          'Walk to the pink areas and take 3 to 5 photos of each from different spots, '
+              'moving sideways between shots.$where',
     );
   }
   return CoverageAdvice(
     'Big gaps',
-    'Large parts are not covered. Walk a slower, wider loop so every surface is seen from at least two '
-        'places, then check again.$where',
+    target ??
+        'Large parts are not covered. Walk a slower, wider loop so every surface is seen from at least two '
+            'places, then check again.$where',
   );
 }
 

@@ -107,6 +107,7 @@ Future<void> runCoverageCheck(
         photos: s.photos.length,
         gapPct: (done.coverage?['gap_pct'] as num?)?.toDouble(),
         weakPct: (done.coverage?['weak_pct'] as num?)?.toDouble(),
+        gapBearings: [for (final g in gapSpots(done.coverage)) g.bearing],
       );
       await s.save();
       if (!context.mounted) return;

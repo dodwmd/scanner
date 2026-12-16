@@ -51,6 +51,35 @@ void main() {
     });
   });
 
+  group('located gaps', () {
+    final full = covering([for (var d = 0.0; d < 360; d += 15) d]);
+    final cov = {
+      'weak_pct': 12,
+      'gap_pct': 9,
+      'gaps': [
+        {'bearing': 74, 'direction': 'east', 'height': 'low', 'surface': 'floor', 'share': 6.0},
+        {'bearing': 337, 'direction': 'north-west', 'height': 'high', 'surface': 'wall', 'share': 2.0},
+        {'bearing': 200, 'direction': 'south', 'height': 'middle', 'surface': 'wall', 'share': 1.0},
+      ],
+    };
+    test('advice names where to point the camera', () {
+      final a = adviceFor(cov, full);
+      expect(a.detail, contains('the floor to the east'));
+      expect(a.detail, contains('the north-west side, high up'));
+      expect(a.detail, contains('the south side, at mid height'));
+      expect(a.detail, contains('Pink dots'));
+    });
+    test('spots parse; junk and missing lists are ignored', () {
+      expect(gapSpots(cov).map((g) => g.bearing), [74, 337, 200]);
+      expect(gapSpots({'gaps': [1, 'x', {'bearing': 'n'}]}), isEmpty);
+      expect(gapSpots(null), isEmpty);
+      expect(gapSpots({'gaps': null}), isEmpty);
+    });
+    test('without located gaps the generic advice remains', () {
+      expect(adviceFor({'weak_pct': 12, 'gap_pct': 9}, full).detail, contains('Walk to the pink areas'));
+    });
+  });
+
   group('captureCoach', () {
     final full = covering([for (var d = 0.0; d < 360; d += 15) d]);
     final half = covering([for (var d = 0.0; d < 180; d += 15) d]);

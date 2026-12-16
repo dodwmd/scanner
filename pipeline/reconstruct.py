@@ -190,14 +190,21 @@ def extract_scan_zip(zip_path, dest):
     return dest
 
 
-def load_session(photos):
-    """session.json written by the Android app, next to or one level above the images dir."""
+def find_session(photos):
+    """Path of the app's session.json, next to or one level above the images dir (or None)."""
     for cand in (photos / "session.json", photos.parent / "session.json"):
         if cand.exists():
-            try:
-                return json.loads(cand.read_text())
-            except (OSError, ValueError) as e:
-                log(f"ignoring unreadable {cand}: {e}")
+            return cand
+    return None
+
+
+def load_session(photos):
+    cand = find_session(photos)
+    if cand:
+        try:
+            return json.loads(cand.read_text())
+        except (OSError, ValueError) as e:
+            log(f"ignoring unreadable {cand}: {e}")
     return None
 
 
@@ -362,7 +369,9 @@ def main():
     out_glb = work / "model.glb"
     if q.get("coverage"):
         if needed("texture", out_glb):
-            run("python3", ["/opt/mesh/coverage.py", dense, mesh_clean, out_glb], mounts, gpu, force_docker=True)
+            sess = find_session(photos)  # compass headings let the gaps be reported as bearings
+            run("python3", ["/opt/mesh/coverage.py", dense, mesh_clean, out_glb, *([sess] if sess else [])],
+                [*mounts, *([sess.parent] if sess else [])], gpu, force_docker=True)
     elif needed("texture", out_glb):
         run("TextureMesh", [dense_mvs, "-m", mesh_clean, "-w", mvs, "--export-type", "glb",
                             "--max-texture-size", q["tex"], "--export-texture-lossless", 0,

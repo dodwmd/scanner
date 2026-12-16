@@ -53,16 +53,20 @@ class PhotoMeta {
 
 /// Result of the last coverage check, so the capture screen can say how far along the scan is.
 class CoverageCheck {
-  CoverageCheck({required this.time, required this.photos, this.gapPct, this.weakPct});
+  CoverageCheck({required this.time, required this.photos, this.gapPct, this.weakPct, this.gapBearings = const []});
   final DateTime time;
   final int photos; // how many photos the scan had when it was checked
   final double? gapPct, weakPct;
+
+  /// Compass bearings (degrees) of the biggest gap patches, when the server could place them.
+  final List<int> gapBearings;
 
   Map<String, dynamic> toJson() => {
         'time': time.toUtc().toIso8601String(),
         'photos': photos,
         'gap_pct': gapPct,
         'weak_pct': weakPct,
+        if (gapBearings.isNotEmpty) 'gap_bearings': gapBearings,
       };
 
   factory CoverageCheck.fromJson(Map<String, dynamic> j) => CoverageCheck(
@@ -70,6 +74,7 @@ class CoverageCheck {
         photos: j['photos'] as int,
         gapPct: (j['gap_pct'] as num?)?.toDouble(),
         weakPct: (j['weak_pct'] as num?)?.toDouble(),
+        gapBearings: [for (final b in (j['gap_bearings'] as List?) ?? const []) (b as num).round()],
       );
 }
 

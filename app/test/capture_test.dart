@@ -113,4 +113,11 @@ void main() {
       expect(arc.findFile('images/IMG_0002.jpg')!.content, b);
     });
   });
+
+  test('CoverageCheck keeps gap bearings through JSON; old files without them still load', () {
+    final c = CoverageCheck(time: DateTime.utc(2026, 1, 1), photos: 40, gapPct: 9, gapBearings: [74, 337]);
+    expect(CoverageCheck.fromJson(c.toJson()).gapBearings, [74, 337]);
+    final old = c.toJson()..remove('gap_bearings');
+    expect(CoverageCheck.fromJson(old).gapBearings, isEmpty);
+  });
 }

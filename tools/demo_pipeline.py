@@ -27,5 +27,8 @@ if not check:
     (work / "report.json").write_text(json.dumps(
         {"photos": 90, "blurry": 1, "used": 86, "unmatched": 0, "stray": 3, "models": 2, "model_sizes": [86, 3]}))
 if check:
-    (work / "coverage.json").write_text(json.dumps({"good_pct": 81.0, "weak_pct": 11.0, "gap_pct": 8.0}))
+    (work / "coverage.json").write_text(json.dumps({
+        "good_pct": 81.0, "weak_pct": 11.0, "gap_pct": 8.0,
+        "gaps": [{"bearing": 74, "direction": "east", "height": "low", "surface": "floor", "share": 5.1},
+                 {"bearing": 337, "direction": "north-west", "height": "high", "surface": "wall", "share": 2.2}]}))
 print("DONE", flush=True)

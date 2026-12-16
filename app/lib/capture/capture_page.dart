@@ -303,7 +303,7 @@ class _CapturePageState extends State<CapturePage> {
                       Positioned(top: 12, left: 16, right: 16, child: Center(child: _Hud(moving: moving, msg: _lastMsg, bad: _lastBad, heading: _heading, auto: _auto, check: _checkLine()))),
                       if (_coachLine() case final line?)
                         Positioned(left: 12, right: 108, bottom: 12, child: _Coach(line)),
-                      Positioned(right: 12, bottom: 12, child: _CoverageRing(coverage: _coverage, heading: _heading)),
+                      Positioned(right: 12, bottom: 12, child: _CoverageRing(coverage: _coverage, heading: _heading, gaps: s.lastCheck?.gapBearings ?? const [])),
                     ]),
                   ),
                   Container(
@@ -510,28 +510,31 @@ class _Coach extends StatelessWidget {
 
 /// Ring of compass sectors: filled = photographed, needle = where the camera points now.
 class _CoverageRing extends StatelessWidget {
-  const _CoverageRing({required this.coverage, required this.heading});
+  const _CoverageRing({required this.coverage, required this.heading, this.gaps = const []});
   final HeadingCoverage coverage;
   final double? heading;
+  final List<int> gaps;
 
   @override
   Widget build(BuildContext context) {
     final done = coverage.filled;
     return Semantics(
-      label: 'Coverage ring: photos taken in $done of ${coverage.bins} directions',
+      label: 'Coverage ring: photos taken in $done of ${coverage.bins} directions'
+          '${gaps.isEmpty ? '' : '. ${gaps.length} gap areas marked in pink'}',
       child: SizedBox(
         width: 84,
         height: 84,
-        child: CustomPaint(painter: _RingPainter(coverage, heading)),
+        child: CustomPaint(painter: _RingPainter(coverage, heading, gaps)),
       ),
     );
   }
 }
 
 class _RingPainter extends CustomPainter {
-  _RingPainter(this.cov, this.heading);
+  _RingPainter(this.cov, this.heading, this.gaps);
   final HeadingCoverage cov;
   final double? heading;
+  final List<int> gaps;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -548,6 +551,13 @@ class _RingPainter extends CustomPainter {
         ..color = cov.count(i) > 0 ? Palette.accent : const Color(0x33FFFFFF);
       // sector 0 is centred on north (up)
       canvas.drawArc(Rect.fromCircle(center: c, radius: r), -math.pi / 2 + i * step - step / 2 + 0.03, step - 0.06, false, paint);
+    }
+    for (final b in gaps) {
+      // where the last coverage check found missing surface, seen from the middle of the walk
+      final a = b * math.pi / 180 - math.pi / 2;
+      final p = c + Offset(math.cos(a), math.sin(a)) * r;
+      canvas.drawCircle(p, 6.5, Paint()..color = const Color(0xFF0E1012));
+      canvas.drawCircle(p, 5, Paint()..color = Palette.gap);
     }
     if (heading != null) {
       final a = heading! * math.pi / 180 - math.pi / 2;
