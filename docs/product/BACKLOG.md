@@ -1,0 +1,80 @@
+# Backlog
+
+Priority: P0 = blocks a Play release or loses user data, P1 = needed for a product people want, P2 = later.
+Size: S under half a day, M a day or two, L more. Status is updated as items ship.
+"Needs user" = blocked on an account, domain or decision (see DECISIONS.md).
+
+## Shipped in this batch
+
+### B-01 Own app icon (adaptive + themed)  P0 S  [done]
+As a user I recognise Scanner on my home screen. The app still uses the Flutter default icon.
+- Adaptive icon (foreground/background) + monochrome layer for Android 13+ themed icons, legacy PNGs, 512 px store icon.
+- Verified visually on the emulator launcher.
+
+### B-02 First-run onboarding and permission explanations  P0 M  [done]
+As a new user I understand in three screens what the app does and why it wants the camera before the system dialog.
+- Three pages (what it does, how to capture, what happens to your photos), skippable, shown once, reopenable from About.
+- Camera rationale shown before the OS prompt; if denied, the capture screen explains and offers "Open settings".
+- Respects text scale; each page readable at 200 %.
+
+### B-03 Sample model to try without a server  P1 M  [done]
+As a curious user with no server I can open a 3D model and use the viewer.
+- Empty state and scan list offer "Try a sample"; opens a bundled GLB (labelled as a sample) in the viewer, offline.
+
+### B-04 About, privacy and licences screen  P0 S  [done]
+- Version, plain-language "what happens to your photos", privacy policy text, open-source licences, replay intro.
+- Public policy URL still needed (Needs user, B-09).
+
+### B-05 Empty/error states and plain wording  P1 S  [done]
+- Capture: denied/permanently denied/no camera states with a clear next step.
+- Scan list: "Server unreachable", failed jobs explain what to do; server settings dialog uses plain labels.
+
+### B-06 Accessibility pass  P1 S  [done]
+- Shutter and coverage ring have semantic labels; touch targets at least 48 dp; works at large text scale.
+- Not done: TalkBack walk-through on a real phone, contrast audit of every colour pair.
+
+### B-07 Remove location permission  P0 S  [done]
+- No location permission or dependency; simpler privacy story. Old scans keep their stored (null or old) metadata.
+
+## Next (not started)
+
+### B-08 Real-phone verification sweep  P0 M  (Needs user: a phone)
+Viewer with a 200 k face model, compass accuracy, blur threshold, Auto walking threshold, camera preview layout,
+16 KB page-size device test, TalkBack. Everything in README "Not verified".
+
+### B-09 Privacy policy hosted at a public URL  P0 S  (Needs user: domain or GitHub Pages decision)
+Draft exists (PRIVACY_POLICY.md). Play requires a URL even for apps that collect nothing.
+
+### B-10 Hosted backend over TLS with per-user auth  P0 L  (Needs user: hosting, domain)
+Today: one shared token, self-hosted, cleartext allowed. Needed: HTTPS only, per-install or per-account tokens,
+quotas, job retention/pruning, queue fairness, a way for users to delete their data (Data safety form asks).
+Cleartext flag removed from the store build.
+
+### B-11 Crash reporting and analytics-free diagnostics  P1 M
+Play Console Android vitals first; optional in-app "send diagnostics" the user triggers. Decide SDK vs none.
+
+### B-12 Real sample scan  P2 S
+Replace the synthetic sample with a real, redistributable scan (own room) once a phone capture is verified.
+
+### B-13 Notification when a model is ready  P1 M
+Today the user must open the app. Needs FCM or a polling foreground service; FCM adds an SDK and a Data safety item.
+
+### B-14 Guided "fill the gaps" re-scan  P1 M
+After a coverage check, point the compass ring at the pink areas (needs gap direction from the server).
+
+### B-15 Account + purchase flow  P2 L  (deferred: no monetisation yet)
+
+### B-16 Store listing assets  P0 M  (Needs user: brand name)
+Feature graphic, 2 to 8 phone screenshots, short and full description, privacy URL, content rating, Data safety.
+
+### B-17 Localisation and left-to-right assumptions  P2 M
+All strings are inline English; move to ARB before translating.
+
+### B-18 Tablet / foldable layout  P2 S
+Scan list is a single column; fine, but untested on large screens.
+
+### B-19 Large scans: memory and disk  P1 M
+Zip export and upload of 200+ photos on low-storage phones; show storage use per scan; warn when disk is low.
+
+### B-20 Retry and cancel UX for uploads  P1 S
+Cancel button for an in-progress upload; explicit "paused, will resume on Wi-Fi" state.
