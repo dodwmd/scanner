@@ -64,4 +64,13 @@ void main() {
     expect(back.lastCheck!.photos, 2);
     expect(back.lastCheck!.gapPct, 8);
   });
+
+  test('uploaded photo count survives a restart', () async {
+    final s = await scanWithPhotos(4);
+    s.uploadedPhotos = 3;
+    await s.save();
+    final back = (await CaptureSession.load(s.dir))!;
+    expect(back.uploadedPhotos, 3);
+    expect(back.newSinceUpload, 1);
+  });
 }

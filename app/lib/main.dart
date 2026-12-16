@@ -18,6 +18,7 @@ import 'about_page.dart';
 import 'notify/notifier.dart';
 import 'notify/watcher.dart';
 import 'onboarding.dart';
+import 'scan_list.dart';
 import 'storage.dart';
 import 'theme.dart';
 import 'viewer/model_page.dart';
@@ -59,6 +60,7 @@ class _ScansPageState extends State<ScansPage> with WidgetsBindingObserver {
   final Map<String, int> _sizes = {}; // photo bytes by session dir
   final Set<String> _unreachable = {}; // job ids whose last poll hit a network error
   Timer? _poll;
+  ScanSort _sort = ScanSort.newest;
 
   @override
   void initState() {
@@ -316,6 +318,8 @@ class _ScansPageState extends State<ScansPage> with WidgetsBindingObserver {
   }
 
   Future<void> _upload(CaptureSession s) async {
+    final oldJob = s.jobId;
+    final oldDone = oldJob != null && _jobs[oldJob]?.status == 'done';
     if (!_settings.configured) {
       await _editSettings();
       if (!_settings.configured) return;
@@ -343,6 +347,16 @@ class _ScansPageState extends State<ScansPage> with WidgetsBindingObserver {
       try {
         await zip.delete(); // the copy is no longer needed once the server has it
       } catch (_) {}
+      s.uploadedPhotos = s.photos.length;
+      await s.save();
+      if (oldDone && s.jobId != oldJob) {
+        // a rebuild replaces the earlier model; free its space on the server (best effort)
+        try {
+          await ScannerClient(_settings).deleteJob(oldJob);
+        } on Object {
+          // not fatal: it shows up under "Models on the server"
+        }
+      }
       _snack('Uploaded. The server is processing it.');
       final id = s.jobId;
       if (id != null) await _watchForReady(id);
@@ -432,6 +446,33 @@ class _ScansPageState extends State<ScansPage> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> _rename(CaptureSession s) async {
+    final ctrl = TextEditingController(text: s.name);
+    final name = await showDialog<String>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('Rename scan'),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          maxLength: 60,
+          textCapitalization: TextCapitalization.sentences,
+          decoration: const InputDecoration(labelText: 'Name'),
+          onSubmitted: (v) => Navigator.pop(c, v),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(c, ctrl.text), child: const Text('Save')),
+        ],
+      ),
+    );
+    final clean = name == null ? null : cleanScanName(name);
+    if (clean == null || clean == s.name) return;
+    s.name = clean;
+    await s.save();
+    _reload();
+  }
+
   Future<void> _delete(CaptureSession s) async {
     final ok = await showDialog<bool>(
       context: context,
@@ -469,11 +510,11 @@ class _ScansPageState extends State<ScansPage> with WidgetsBindingObserver {
       return id == null ? ('On this phone', Palette.muted, false) : ('Uploaded', Palette.muted, false);
     }
     return switch (job.status) {
-      'done' => ('Model ready', Palette.accent, false),
+      'done' => (s.newSinceUpload > 0 ? 'Model ready · ${s.newSinceUpload} new photos' : 'Model ready', Palette.accent, false),
       'failed' => ('Failed', Palette.bad, false),
       'uploading' => ('Upload paused', Palette.warn, false),
       'queued' => ('Queued', Palette.warn, true),
-      _ => (stageInfo(job.stage)?.text ?? 'Processing', Palette.accent, true),
+      _ => (stageInfo(job.stage) == null ? 'Processing' : 'Building · step ${stageInfo(job.stage)!.step} of ${stageInfo(job.stage)!.of}', Palette.accent, true),
     };
   }
 
@@ -533,6 +574,8 @@ class _ScansPageState extends State<ScansPage> with WidgetsBindingObserver {
                       child: LinearProgressIndicator(value: job.progress, minHeight: 4),
                     ),
                   ),
+                  const SizedBox(height: 4),
+                  Text(stageInfo(job.stage)?.text ?? '', style: Theme.of(context).textTheme.labelSmall),
                 ],
                 if (job?.status == 'failed') ...[
                   const SizedBox(height: 6),
@@ -577,6 +620,15 @@ class _ScansPageState extends State<ScansPage> with WidgetsBindingObserver {
                         setState(() => _jobs.remove(id));
                         _refreshJobs();
                       }
+                    case 'rename':
+                      _rename(s);
+                    case 'add':
+                      await Navigator.of(context).push(
+                        MaterialPageRoute(builder: (_) => CapturePage(session: s, settings: _settings)),
+                      );
+                      _reload();
+                    case 'rebuild':
+                      _upload(s);
                     case 'export':
                       _export(s);
                     case 'delete':
@@ -586,6 +638,13 @@ class _ScansPageState extends State<ScansPage> with WidgetsBindingObserver {
                 itemBuilder: (_) => [
                   if (job?.status == 'failed')
                     const PopupMenuItem(value: 'retry', child: Text('Retry on server')),
+                  const PopupMenuItem(value: 'rename', child: Text('Rename')),
+                  const PopupMenuItem(value: 'add', child: Text('Add photos')),
+                  if (job?.status == 'done' && s.photos.isNotEmpty)
+                    PopupMenuItem(
+                      value: 'rebuild',
+                      child: Text(s.newSinceUpload > 0 ? 'Rebuild with ${s.newSinceUpload} new photos' : 'Rebuild the model'),
+                    ),
                   if (s.photos.isNotEmpty) const PopupMenuItem(value: 'export', child: Text('Export zip')),
                   const PopupMenuItem(value: 'delete', child: Text('Delete')),
                 ],
@@ -657,12 +716,30 @@ class _ScansPageState extends State<ScansPage> with WidgetsBindingObserver {
                     ]),
                   ),
                 )
-              : ListView.separated(
-                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 96),
-                  itemCount: sessions.length,
-                  separatorBuilder: (_, _) => const SizedBox(height: 12),
-                  itemBuilder: (_, i) => _card(sessions[i]),
-                ),
+              : Builder(builder: (context) {
+                  final shown = sortScans(sessions, _sort, _sizes);
+                  return ListView.separated(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 96),
+                    itemCount: shown.length + 1,
+                    separatorBuilder: (_, _) => const SizedBox(height: 12),
+                    itemBuilder: (_, i) => i == 0
+                        ? Row(children: [
+                            Expanded(
+                              child: Text(storageSummary(sessions, _sizes), style: Theme.of(context).textTheme.labelSmall),
+                            ),
+                            PopupMenuButton<ScanSort>(
+                              tooltip: 'Sort scans',
+                              icon: const Icon(Icons.sort, color: Palette.muted),
+                              initialValue: _sort,
+                              onSelected: (v) => setState(() => _sort = v),
+                              itemBuilder: (_) => [
+                                for (final m in ScanSort.values) PopupMenuItem(value: m, child: Text(m.label)),
+                              ],
+                            ),
+                          ])
+                        : _card(shown[i - 1]),
+                  );
+                }),
     );
   }
 }

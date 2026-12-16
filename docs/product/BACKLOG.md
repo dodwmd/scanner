@@ -91,6 +91,12 @@ The pipeline also writes `model_obj.zip` (model.obj, model.mtl, textures copied 
 ### B-27 Plain-language progress and failures  P1 S  [done]
 Processing shows "Step 3 of 9: Working out where each photo was taken" with a progress bar (rough, step-based, not a time estimate: no timing data to promise an ETA); failures show what went wrong and what to try (lined-up failure, out of memory, server disk full, missing tool, surface step) instead of "exit 1: ...". Unit-tested mapping; raw server text is never shown in the card. Not done: a real time-remaining estimate (needs per-stage timings from real runs).
 
+### B-28 Add photos and rebuild  P1 S  [done]
+Scan menu: "Add photos" (reopens capture on the same scan, gap dots and last-check line intact) and "Rebuild the model" ("Rebuild with N new photos" once photos were added). The card says "Model ready · N new photos". A rebuild uploads a new job and then deletes the old one from the server. The photo count of each upload is stored in session.json (older scans make no claim). Emulator-verified against the stub server (new job created, old removed); counting and persistence unit-tested.
+
+### B-29 Scan management  P2 S  [done]
+Rename (dialog, 60 characters, saved to session.json), sort (newest, oldest, name, largest) and a storage line ("3 scans, 91 photos, 18 MB on this phone") on the scan list. Not done: search and bulk delete (little value under about 20 scans).
+
 ### B-15 Account + purchase flow  P2 L  (deferred: no monetisation yet)
 
 ### B-16 Store listing assets  P0 M  [drafted: see STORE_LISTING.md]

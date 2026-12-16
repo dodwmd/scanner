@@ -80,7 +80,7 @@ class CoverageCheck {
 
 /// One scan = one directory: images/ plus session.json.
 class CaptureSession {
-  CaptureSession({required this.dir, required this.name, DateTime? created, List<PhotoMeta>? photos, this.jobId, this.lastCheck})
+  CaptureSession({required this.dir, required this.name, DateTime? created, List<PhotoMeta>? photos, this.jobId, this.lastCheck, this.uploadedPhotos})
       : created = created ?? DateTime.now(),
         photos = photos ?? [];
 
@@ -90,6 +90,12 @@ class CaptureSession {
   final List<PhotoMeta> photos;
   String? jobId; // reconstruction job on the server, once uploaded
   CoverageCheck? lastCheck;
+
+  /// How many photos the last upload contained (null for scans uploaded by older versions).
+  int? uploadedPhotos;
+
+  /// Photos taken since the last upload, i.e. what a rebuild would add.
+  int get newSinceUpload => uploadedPhotos == null ? 0 : (photos.length - uploadedPhotos!).clamp(0, 1 << 30);
 
   Directory get imagesDir => Directory('${dir.path}/images');
   File get _jsonFile => File('${dir.path}/session.json');
@@ -117,6 +123,7 @@ class CaptureSession {
         'name': name,
         'created': created.toUtc().toIso8601String(),
         if (jobId != null) 'job_id': jobId,
+        if (uploadedPhotos != null) 'uploaded_photos': uploadedPhotos,
         if (lastCheck != null) 'coverage_check': lastCheck!.toJson(),
         'photos': photos.map((p) => p.toJson()).toList(),
       }),
@@ -138,6 +145,7 @@ class CaptureSession {
           name: j['name'] as String,
           created: DateTime.parse(j['created'] as String),
           jobId: j['job_id'] as String?,
+          uploadedPhotos: (j['uploaded_photos'] as num?)?.toInt(),
           lastCheck: j['coverage_check'] == null
               ? null
               : CoverageCheck.fromJson(j['coverage_check'] as Map<String, dynamic>),
