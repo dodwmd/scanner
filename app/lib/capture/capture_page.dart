@@ -3,7 +3,6 @@ import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:camera/camera.dart';
-import 'package:geolocator/geolocator.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:flutter/services.dart';
@@ -40,7 +39,6 @@ class _CapturePageState extends State<CapturePage> {
   List<double>? _accel, _mag;
   double? _heading;
   double _gyroMag = 0; // rad/s
-  Position? _pos;
   final _subs = <StreamSubscription>[];
 
   // Auto-capture: a ticker asks the AutoShutter whether to fire.
@@ -59,15 +57,28 @@ class _CapturePageState extends State<CapturePage> {
     _init();
   }
 
-  Future<void> _init() async {
-    final cam = await Permission.camera.request();
-    if (!cam.isGranted) {
-      setState(() => _error = 'Camera permission is required to scan.');
-      return;
-    }
-    // Location is optional: it only gives the reconstruction a rough position prior.
-    if ((await Permission.locationWhenInUse.request()).isGranted) _startLocation();
+  /// null until we know; then granted / ask (not asked yet or denied) / blocked (denied for good).
+  _CamAccess? _access;
 
+  Future<void> _init() async {
+    final status = await Permission.camera.status;
+    if (!mounted) return;
+    if (status.isGranted) return _startCamera();
+    // Explain first; the system dialog only appears when the user taps the button.
+    setState(() => _access = status.isPermanentlyDenied ? _CamAccess.blocked : _CamAccess.ask);
+  }
+
+  Future<void> _allowCamera() async {
+    final r = await Permission.camera.request();
+    if (!mounted) return;
+    if (r.isGranted) {
+      setState(() => _access = null);
+      return _startCamera();
+    }
+    setState(() => _access = r.isPermanentlyDenied ? _CamAccess.blocked : _CamAccess.ask);
+  }
+
+  Future<void> _startCamera() async {
     final cams = await availableCameras();
     final back = cams.where((c) => c.lensDirection == CameraLensDirection.back);
     if (back.isEmpty) {
@@ -99,11 +110,6 @@ class _CapturePageState extends State<CapturePage> {
       _gyroMag = _gyroMag * 0.7 + m * 0.3; // smooth
       if (mounted) setState(() {});
     }));
-  }
-
-  void _startLocation() {
-    _subs.add(Geolocator.getPositionStream(locationSettings: const LocationSettings(accuracy: LocationAccuracy.high))
-        .listen((p) => _pos = p, onError: (_) {}));
   }
 
   void _updateHeading() {
@@ -156,7 +162,6 @@ class _CapturePageState extends State<CapturePage> {
     setState(() => _busy = true);
     try {
       final heading = _heading; // sample at the moment of capture
-      final pos = _pos;
       final shot = await c.takePicture();
       final bytes = await shot.readAsBytes();
       final name = s.nextFileName();
@@ -168,10 +173,6 @@ class _CapturePageState extends State<CapturePage> {
       s.photos.add(PhotoMeta(
         file: 'images/$name',
         time: DateTime.now(),
-        lat: pos?.latitude,
-        lon: pos?.longitude,
-        alt: pos?.altitude,
-        gpsAccuracy: pos?.accuracy,
         heading: heading,
         blurScore: q.score,
         width: q.width,
@@ -223,8 +224,13 @@ class _CapturePageState extends State<CapturePage> {
           ),
         ],
       ),
-      body: _error != null
-          ? Center(child: Padding(padding: const EdgeInsets.all(24), child: Text(_error!, style: const TextStyle(color: Colors.white), textAlign: TextAlign.center)))
+      body: _access != null
+          ? _CameraAccessPrompt(blocked: _access == _CamAccess.blocked, onAllow: _allowCamera)
+          : _error != null
+          ? _CameraProblem(message: _error!, onRetry: () {
+              setState(() => _error = null);
+              _init();
+            })
           : cam == null
               ? const Center(child: CircularProgressIndicator())
               : Column(children: [
@@ -258,7 +264,13 @@ class _CapturePageState extends State<CapturePage> {
                           ),
                         ),
                       ),
-                      GestureDetector(
+                      Semantics(
+                        button: true,
+                        enabled: !_auto && !_busy,
+                        label: _auto ? 'Take photo, unavailable while Auto is running' : 'Take photo',
+                        onTap: _auto ? null : _shoot,
+                        excludeSemantics: true,
+                        child: GestureDetector(
                         onTap: _auto ? null : _shoot,
                         child: Container(
                           width: 76,
@@ -278,11 +290,14 @@ class _CapturePageState extends State<CapturePage> {
                             ),
                           ),
                         ),
-                      ),
+                      )),
                       Expanded(
                         child: Align(
                           alignment: Alignment.centerRight,
-                          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.end, children: [
+                          child: Semantics(
+                            label: s.photos.length == 1 ? '1 photo taken' : '${s.photos.length} photos taken',
+                            excludeSemantics: true,
+                            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.end, children: [
                             Text('${s.photos.length}',
                                 style: const TextStyle(
                                   fontSize: 26,
@@ -290,7 +305,7 @@ class _CapturePageState extends State<CapturePage> {
                                   fontFeatures: [FontFeature.tabularFigures()],
                                 )),
                             Text('photos', style: Theme.of(context).textTheme.labelSmall),
-                          ]),
+                          ])),
                         ),
                       ),
                     ]),
@@ -298,6 +313,78 @@ class _CapturePageState extends State<CapturePage> {
                 ]),
     );
   }
+}
+
+enum _CamAccess { ask, blocked }
+
+/// Shown instead of the preview until the camera is allowed. Says why, and what to do next.
+class _CameraAccessPrompt extends StatelessWidget {
+  const _CameraAccessPrompt({required this.blocked, required this.onAllow});
+  final bool blocked;
+  final VoidCallback onAllow;
+
+  @override
+  Widget build(BuildContext context) => Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(32),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            const Icon(Icons.photo_camera_outlined, size: 56, color: Palette.accent),
+            const SizedBox(height: 20),
+            Semantics(
+              header: true,
+              child: Text(
+                blocked ? 'Camera access is turned off' : 'Scanner needs your camera',
+                textAlign: TextAlign.center,
+                style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w700),
+              ),
+            ),
+            const SizedBox(height: 12),
+            Text(
+              blocked
+                  ? 'Turn the camera on for Scanner in your phone settings, then come back. Nothing else is needed.'
+                  : 'It takes the photos your 3D model is built from. Photos stay on this phone until you upload them.',
+              textAlign: TextAlign.center,
+              style: const TextStyle(color: Palette.muted, height: 1.45, fontSize: 16),
+            ),
+            const SizedBox(height: 24),
+            FilledButton(
+              onPressed: blocked ? openAppSettings : onAllow,
+              style: FilledButton.styleFrom(minimumSize: const Size(200, 52)),
+              child: Text(blocked ? 'Open settings' : 'Allow camera'),
+            ),
+            if (blocked)
+              TextButton(onPressed: onAllow, child: const Text('I turned it on, try again')),
+          ]),
+        ),
+      );
+}
+
+/// The camera exists but could not start (in use by another app, hardware error, no back camera).
+class _CameraProblem extends StatelessWidget {
+  const _CameraProblem({required this.message, required this.onRetry});
+  final String message;
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) => Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(32),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            const Icon(Icons.videocam_off_outlined, size: 56, color: Palette.warn),
+            const SizedBox(height: 20),
+            const Text('The camera did not start',
+                textAlign: TextAlign.center, style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700)),
+            const SizedBox(height: 12),
+            Text(
+              '$message\nClose other apps that use the camera and try again. Your photos so far are safe.',
+              textAlign: TextAlign.center,
+              style: const TextStyle(color: Palette.muted, height: 1.45, fontSize: 16),
+            ),
+            const SizedBox(height: 24),
+            FilledButton(onPressed: onRetry, child: const Text('Try again')),
+          ]),
+        ),
+      );
 }
 
 class _Hud extends StatelessWidget {
@@ -316,7 +403,9 @@ class _Hud extends StatelessWidget {
     ];
     if (lines.isEmpty) return const SizedBox.shrink();
     final hot = bad || moving;
-    return Container(
+    return Semantics(
+      liveRegion: true,
+      child: Container(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
       decoration: BoxDecoration(
         color: hot ? Palette.warn.withValues(alpha: 0.92) : const Color(0xCC0E1012),
@@ -328,7 +417,7 @@ class _Hud extends StatelessWidget {
         textAlign: TextAlign.center,
         style: TextStyle(color: hot ? const Color(0xFF1A1200) : Palette.text, fontWeight: FontWeight.w600, fontSize: 13),
       ),
-    );
+    ));
   }
 }
 
@@ -339,11 +428,17 @@ class _CoverageRing extends StatelessWidget {
   final double? heading;
 
   @override
-  Widget build(BuildContext context) => SizedBox(
+  Widget build(BuildContext context) {
+    final done = coverage.filled;
+    return Semantics(
+      label: 'Coverage ring: photos taken in $done of ${coverage.bins} directions',
+      child: SizedBox(
         width: 84,
         height: 84,
         child: CustomPaint(painter: _RingPainter(coverage, heading)),
-      );
+      ),
+    );
+  }
 }
 
 class _RingPainter extends CustomPainter {

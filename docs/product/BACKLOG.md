@@ -36,6 +36,10 @@ As a curious user with no server I can open a 3D model and use the viewer.
 ### B-07 Remove location permission  P0 S  [done]
 - No location permission or dependency; simpler privacy story. Old scans keep their stored (null or old) metadata.
 
+### B-21 Scans survive a crash or corrupt session file  P0 S  [done]
+- session.json is written atomically; a missing/truncated file rebuilds the scan from the photos on disk; one bad scan no longer blanks the list. Tests in `session_recovery_test.dart`.
+- Not done: low-disk handling while capturing (B-19).
+
 ## Next (not started)
 
 ### B-08 Real-phone verification sweep  P0 M  (Needs user: a phone)

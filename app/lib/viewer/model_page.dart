@@ -9,13 +9,16 @@ import '../theme.dart';
 /// Orbit/zoom viewer for a reconstructed GLB. Uses model-viewer (bundled JS, served
 /// from a local HTTP server inside the app), so it works offline once downloaded.
 class ModelPage extends StatelessWidget {
-  const ModelPage({super.key, required this.file, required this.title, this.coverage});
+  const ModelPage({super.key, required this.file, required this.title, this.coverage, this.note});
 
   final File file;
   final String title;
 
   /// Set for a coverage check: {good_pct, weak_pct, gap_pct}. Shows a legend.
   final Map<String, dynamic>? coverage;
+
+  /// Optional line shown over the model (used to say the sample is not a real scan).
+  final String? note;
 
   @override
   Widget build(BuildContext context) => Scaffold(
@@ -43,6 +46,21 @@ class ModelPage extends StatelessWidget {
             ),
             if (coverage != null)
               Positioned(left: 12, right: 12, bottom: 12, child: _Legend(coverage!)),
+            if (note != null)
+              Positioned(
+                left: 12,
+                right: 12,
+                bottom: 12,
+                child: Container(
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: const Color(0xE6101316),
+                    borderRadius: BorderRadius.circular(18),
+                    border: Border.all(color: Palette.hairline),
+                  ),
+                  child: Text(note!, style: const TextStyle(color: Palette.muted, fontSize: 13.5, height: 1.4)),
+                ),
+              ),
           ],
         ),
       );

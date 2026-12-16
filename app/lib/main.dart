@@ -12,8 +12,11 @@ import 'capture/session.dart';
 import 'cloud/client.dart';
 import 'cloud/retry.dart';
 import 'cloud/server_page.dart';
+import 'about_page.dart';
+import 'onboarding.dart';
 import 'theme.dart';
 import 'viewer/model_page.dart';
+import 'viewer/sample.dart';
 
 void main() => runApp(const ScannerApp());
 
@@ -75,6 +78,24 @@ class _ScansPageState extends State<ScansPage> with WidgetsBindingObserver {
   Future<void> _init() async {
     _settings = await CloudSettings.load(await settingsFile());
     await _reload();
+    await _maybeOnboard();
+  }
+
+  /// First launch: show the intro once. Reopened from About.
+  Future<void> _maybeOnboard() async {
+    final store = OnboardingStore(await getApplicationDocumentsDirectory());
+    if (await store.seen || !mounted) return;
+    await _showOnboarding(store);
+  }
+
+  Future<void> _showOnboarding(OnboardingStore store) async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        fullscreenDialog: true,
+        builder: (c) => OnboardingPage(onDone: () => Navigator.of(c).pop()),
+      ),
+    );
+    await store.markSeen();
   }
 
   Future<void> _reload() async {
@@ -137,18 +158,30 @@ class _ScansPageState extends State<ScansPage> with WidgetsBindingObserver {
       context: context,
       builder: (c) => StatefulBuilder(
         builder: (c, setD) => AlertDialog(
-          title: const Text('Reconstruction server'),
-          content: Column(
+          title: const Text('3D model server'),
+          content: SingleChildScrollView(child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
+              const Text(
+                'Your photos are turned into a 3D model on a server. Enter the address and access token you were given.',
+                style: TextStyle(color: Palette.muted, height: 1.4),
+              ),
+              const SizedBox(height: 12),
               TextField(
                 controller: url,
                 keyboardType: TextInputType.url,
-                decoration: const InputDecoration(
-                  labelText: 'Server URL',
+                autocorrect: false,
+                onChanged: (_) => setD(() {}),
+                decoration: InputDecoration(
+                  labelText: 'Server address',
                   hintText: 'https://scan.example.com',
+                  helperMaxLines: 2,
+                  helperText: url.text.trim().toLowerCase().startsWith('http://')
+                      ? 'Not encrypted: photos and token travel in the clear. Use https:// if you can.'
+                      : null,
                 ),
               ),
+              const SizedBox(height: 12),
               TextField(
                 controller: token,
                 obscureText: true,
@@ -169,7 +202,7 @@ class _ScansPageState extends State<ScansPage> with WidgetsBindingObserver {
                 onChanged: (v) => setD(() => quality = v ?? quality),
               ),
             ],
-          ),
+          )),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(c, false),
@@ -192,6 +225,19 @@ class _ScansPageState extends State<ScansPage> with WidgetsBindingObserver {
     await next.save(await settingsFile());
     setState(() => _settings = next);
     _refreshJobs();
+  }
+
+  Future<void> _openAbout() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => AboutPage(
+          onShowIntro: () async {
+            final store = OnboardingStore(await getApplicationDocumentsDirectory());
+            if (mounted) await _showOnboarding(store);
+          },
+        ),
+      ),
+    );
   }
 
   Future<void> _openServer() async {
@@ -456,6 +502,11 @@ class _ScansPageState extends State<ScansPage> with WidgetsBindingObserver {
             icon: const Icon(Icons.tune),
             onPressed: _editSettings,
           ),
+          IconButton(
+            tooltip: 'About and privacy',
+            icon: const Icon(Icons.info_outline),
+            onPressed: _openAbout,
+          ),
           const SizedBox(width: 4),
         ],
       ),
@@ -471,7 +522,7 @@ class _ScansPageState extends State<ScansPage> with WidgetsBindingObserver {
                   child: Padding(
                     padding: const EdgeInsets.all(32),
                     child: Column(mainAxisSize: MainAxisSize.min, children: [
-                      const MeshMark(size: 160),
+                      const ExcludeSemantics(child: MeshMark(size: 160)),
                       const SizedBox(height: 24),
                       const Text('Scan a space', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700, letterSpacing: -0.3)),
                       const SizedBox(height: 8),
@@ -479,6 +530,12 @@ class _ScansPageState extends State<ScansPage> with WidgetsBindingObserver {
                         'Walk around and let Auto take the photos. Check coverage to see the gaps before you build the model.',
                         textAlign: TextAlign.center,
                         style: TextStyle(color: Palette.muted, height: 1.4),
+                      ),
+                      const SizedBox(height: 20),
+                      OutlinedButton.icon(
+                        onPressed: () => openSampleModel(context),
+                        icon: const Icon(Icons.view_in_ar),
+                        label: const Text('Try a sample model'),
                       ),
                     ]),
                   ),
