@@ -2,7 +2,7 @@
 """Offline photo-folder -> textured mesh pipeline (COLMAP SfM + OpenMVS).
 
 Usage:
-  reconstruct.py PHOTOS_DIR_OR_SCAN_ZIP WORK_DIR [--quality low|medium|high] [--matcher auto|exhaustive|sequential]
+  reconstruct.py PHOTOS_DIR_OR_SCAN_ZIP WORK_DIR [--quality check|low|medium|high] [--matcher auto|exhaustive|sequential]
                  [--gpu/--no-gpu] [--skip-blur-filter] [--from-stage STAGE]
 
 Stages (resumable; each skipped if its output exists unless --from-stage forces it):
@@ -24,6 +24,8 @@ QUALITY = {
     "low":    dict(max_size=1600, res_level=2, faces=100_000, tex=4096),
     "medium": dict(max_size=2400, res_level=1, faces=200_000, tex=4096),
     "high":   dict(max_size=3200, res_level=0, faces=500_000, tex=8192),
+    # "check": a minutes-not-hours coarse mesh, coloured pink where the photos don't cover it
+    "check":  dict(max_size=640, res_level=0, faces=40_000, tex=1024, coverage=True),
 }
 
 
@@ -300,8 +302,9 @@ def main():
             "Poor overlap between capture sections is the usual cause.")
 
     if needed("undistort", dense / "images"):
+        size = ["--max_image_size", q["max_size"]] if q.get("coverage") else []
         run("colmap", ["image_undistorter", "--image_path", images, "--input_path", model,
-                       "--output_path", dense, "--output_type", "COLMAP"], mounts, gpu)
+                       "--output_path", dense, "--output_type", "COLMAP", *size], mounts, gpu)
 
     scene = mvs / "scene.mvs"
     if needed("mvs_convert", scene):
@@ -325,7 +328,10 @@ def main():
             mounts, gpu, force_docker=True)
 
     out_glb = work / "model.glb"
-    if needed("texture", out_glb):
+    if q.get("coverage"):
+        if needed("texture", out_glb):
+            run("python3", ["/opt/mesh/coverage.py", dense, mesh_clean, out_glb], mounts, gpu, force_docker=True)
+    elif needed("texture", out_glb):
         run("TextureMesh", [dense_mvs, "-m", mesh_clean, "-w", mvs, "--export-type", "glb",
                             "--max-texture-size", q["tex"], "--export-texture-lossless", 0,
                             "-o", out_glb], mounts, gpu)

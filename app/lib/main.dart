@@ -268,7 +268,7 @@ class _ScansPageState extends State<ScansPage> with WidgetsBindingObserver {
     final s = await CaptureSession.create(await sessionsRoot());
     if (!mounted) return;
     await Navigator.of(context)
-        .push(MaterialPageRoute(builder: (_) => CapturePage(session: s)));
+        .push(MaterialPageRoute(builder: (_) => CapturePage(session: s, settings: _settings)));
     _reload();
   }
 
@@ -425,7 +425,7 @@ class _ScansPageState extends State<ScansPage> with WidgetsBindingObserver {
                   onTap: () async {
                     await Navigator.of(context).push(
                       MaterialPageRoute(
-                        builder: (_) => CapturePage(session: s),
+                        builder: (_) => CapturePage(session: s, settings: _settings),
                       ),
                     );
                     _reload();

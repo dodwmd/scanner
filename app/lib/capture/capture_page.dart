@@ -10,15 +10,18 @@ import 'package:flutter/services.dart';
 import 'package:sensors_plus/sensors_plus.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
+import '../cloud/client.dart';
 import 'auto.dart';
+import 'coverage_check.dart';
 import 'orientation.dart';
 import 'quality.dart';
 import 'session.dart';
 
 /// Live capture: preview, shutter, and guidance (steadiness, blur check, compass coverage).
 class CapturePage extends StatefulWidget {
-  const CapturePage({super.key, required this.session});
+  const CapturePage({super.key, required this.session, this.settings = const CloudSettings()});
   final CaptureSession session;
+  final CloudSettings settings; // server for the coverage check
 
   @override
   State<CapturePage> createState() => _CapturePageState();
@@ -118,6 +121,12 @@ class _CapturePageState extends State<CapturePage> {
     }
   }
 
+  Future<void> _checkCoverage() async {
+    if (_auto) await _toggleAuto(); // photos shouldn't change under the upload
+    if (!mounted) return;
+    await runCoverageCheck(context, s, widget.settings);
+  }
+
   Future<void> _toggleAuto() async {
     if (_auto) {
       _autoTimer?.cancel();
@@ -200,6 +209,11 @@ class _CapturePageState extends State<CapturePage> {
       appBar: AppBar(
         title: Text('${s.photos.length} photos'),
         actions: [
+          IconButton(
+            tooltip: 'Check coverage (pink = gaps)',
+            icon: const Icon(Icons.grid_on),
+            onPressed: cam == null ? null : _checkCoverage,
+          ),
           IconButton(
             tooltip: _locked ? 'Unlock exposure & focus' : 'Lock exposure & focus',
             icon: Icon(_locked ? Icons.lock : Icons.lock_open),

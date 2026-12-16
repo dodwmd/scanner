@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Scan upload + reconstruction job server. Standard library only.
 
-  POST /jobs?quality=low|medium|high   body: scan zip (from the app)  -> 202 {"id": ...}
+  POST /jobs?quality=check|low|medium|high   body: scan zip (from the app)  -> 202 {"id": ...}
   Resumable upload (what the app uses; survives dropped connections and restarts):
   POST /uploads?quality=..&size=N      -> 201 {"id", "offset": 0}
   GET  /uploads/<id>                   -> {"offset", "size"}   (bytes received so far)
@@ -30,7 +30,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 
-QUALITIES = ("low", "medium", "high")
+QUALITIES = ("check", "low", "medium", "high")
 ID_RE = re.compile(r"^[0-9a-f]{16}$")
 UPLOAD_TTL = 24 * 3600  # unfinished resumable uploads are dropped after this
 MAX_CHUNK = 32 << 20
@@ -133,7 +133,11 @@ class Store:
                 time.sleep(2)
         model = d / "work" / "model.glb"
         if p.returncode == 0 and model.exists():
-            self.write(jid, status="done", finished=time.time(), stage="done",
+            try:  # written by the "check" quality: how much of the mesh the photos cover
+                coverage = json.loads((d / "work" / "coverage.json").read_text())
+            except (OSError, ValueError):
+                coverage = None
+            self.write(jid, status="done", finished=time.time(), stage="done", coverage=coverage,
                        size=model.stat().st_size, has_preview=(d / "work" / "preview.png").exists())
             shutil.rmtree(d / "work" / "mvs", ignore_errors=True)  # big intermediates
         else:

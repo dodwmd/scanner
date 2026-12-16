@@ -149,6 +149,19 @@ void main() {
     expect(File('${tmp.path}/m.glb.part').existsSync(), false);
   });
 
+  test('quality override for a coverage check; coverage numbers parse', () async {
+    final c = ScannerClient(cfg());
+    await c.uploadResumable(makeZip(), quality: 'check');
+    expect(fake.seen.first, startsWith('POST /uploads?quality=check&'));
+    final st = JobStatus.fromJson({
+      'id': jobId,
+      'status': 'done',
+      'coverage': {'good_pct': 80.0, 'weak_pct': 12.0, 'gap_pct': 8.0},
+    });
+    expect(st.coverage!['gap_pct'], 8.0);
+    expect(JobStatus.fromJson({'id': jobId, 'status': 'done'}).coverage, isNull);
+  });
+
   test('connection cut before the chunk is stored: resent, no duplication', () async {
     final zip = makeZip();
     fake.dropOnPut = 2;

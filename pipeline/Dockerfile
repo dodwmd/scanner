@@ -42,4 +42,4 @@ RUN apt-get update && apt-get install -y --no-install-recommends python3-pip lib
  && rm -rf /var/lib/apt/lists/* \
  && pip install --no-cache-dir --break-system-packages trimesh numpy pillow scipy six imageio freetype-py pyglet networkx "pyopengl==3.1.7" \
  && pip install --no-cache-dir --break-system-packages --no-deps pyrender
-COPY render_preview.py clean_mesh.py /opt/mesh/
+COPY render_preview.py clean_mesh.py coverage.py /opt/mesh/

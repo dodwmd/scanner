@@ -48,3 +48,12 @@ same key (GitHub secrets `ANDROID_KEYSTORE_*`, `ANDROID_KEY_*`) so phones can up
 the key fails instead of publishing a debug-signed APK. A backup of the keystore and passwords lives outside the
 repo (`~/.android/scanner-release.*` on the dev machine): lose it and nobody can update the app, only reinstall.
 SHA-256 of the certificate: `2C:68:54:66:78:B7:67:6E:8C:1F:7D:2C:AB:22:1F:6A:37:D9:D6:09:3F:5A:5C:E9:FD:29:33:9C:25:64:E1:3C`.
+
+## Coverage check
+
+In the capture screen the grid icon uploads the photos so far and builds a coarse model (`quality=check`:
+640 px images, ~40k faces, a few minutes on CPU for ~90 photos). The result opens in the viewer coloured from
+your photos, with **pink** where the mesh has holes or rims, where fewer than 2 photos see a surface, or where
+the views are too close together to triangulate. Walk to the pink areas, take photos from different positions,
+and check again. Limits: occlusion is not modelled (a surface seen "through" another counts as seen), the
+percentages are approximate, and the check job is deleted from the server afterwards.

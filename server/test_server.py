@@ -13,6 +13,8 @@ STUB_OK = textwrap.dedent("""
     (work / "mvs").mkdir()
     (work / "model.glb").write_bytes(b"glTF-stub")
     (work / "preview.png").write_bytes(b"png")
+    if "check" in sys.argv:
+        (work / "coverage.json").write_text('{"good_pct": 80.0, "weak_pct": 12.0, "gap_pct": 8.0}')
     print("DONE", flush=True)
 """)
 STUB_FAIL = "import sys\nprint('\\nFAILED: ReconstructMesh exited with code 1.')\nsys.exit(1)\n"
@@ -72,6 +74,15 @@ class Flow(Base):
         self.assertEqual(self.req(f"/jobs/{jid}/preview.png")[0], 200)
         self.assertFalse((Path(self.tmp.name) / "data" / jid / "work" / "mvs").exists())
         self.assertEqual(len(json.loads(self.req("/jobs")[1])), 1)
+
+    def test_check_quality_reports_coverage(self):
+        code, b = self.req("/jobs?quality=check", "POST", make_zip())
+        self.assertEqual(code, 202)
+        j = self.wait(json.loads(b)["id"], {"done", "failed"})
+        self.assertEqual(j["status"], "done", j)
+        self.assertEqual(j["coverage"]["gap_pct"], 8.0)
+        code, b = self.req("/jobs?quality=low", "POST", make_zip())
+        self.assertIsNone(self.wait(json.loads(b)["id"], {"done"}).get("coverage"))
 
     def test_bad_inputs(self):
         self.assertEqual(self.req("/jobs", "POST", b"not a zip")[0], 400)

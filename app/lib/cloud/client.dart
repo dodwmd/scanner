@@ -47,6 +47,7 @@ class JobStatus {
     this.created,
     this.quality,
     this.size,
+    this.coverage,
   });
 
   final String id;
@@ -54,6 +55,9 @@ class JobStatus {
   final String? stage, error, quality;
   final DateTime? created;
   final int? size; // model bytes, once done
+
+  /// For 'check' jobs: percent of the mesh that is good / weak / a gap.
+  final Map<String, dynamic>? coverage;
 
   bool get isActive => isProcessing || status == 'uploading';
 
@@ -67,6 +71,7 @@ class JobStatus {
     error: j['error'] as String?,
     quality: j['quality'] as String?,
     size: (j['size'] as num?)?.toInt(),
+    coverage: j['coverage'] as Map<String, dynamic>?,
     created: j['created'] is num
         ? DateTime.fromMillisecondsSinceEpoch(((j['created'] as num) * 1000).round())
         : null,
@@ -159,6 +164,7 @@ class ScannerClient {
     Future<void> Function(String id)? onCreated,
     void Function(double)? onProgress,
     int maxRetries = 8,
+    String? quality, // overrides the saved setting (e.g. 'check')
     Duration retryDelay = const Duration(seconds: 2),
   }) async {
     final size = await zip.length();
@@ -173,7 +179,7 @@ class ScannerClient {
       }
     }
     if (id == null) {
-      id = await _createUpload(size);
+      id = await _createUpload(size, quality ?? settings.quality);
       await onCreated?.call(id);
     }
     final file = await zip.open();
@@ -213,11 +219,11 @@ class ScannerClient {
     return id;
   }
 
-  Future<String> _createUpload(int size) => _guard((c) async {
+  Future<String> _createUpload(int size, String quality) => _guard((c) async {
     final req = await _open(
       c,
       'POST',
-      _uri('/uploads', {'quality': settings.quality, 'size': '$size'}),
+      _uri('/uploads', {'quality': quality, 'size': '$size'}),
     );
     final resp = await req.close();
     final body = await utf8.decodeStream(resp);
