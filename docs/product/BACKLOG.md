@@ -80,6 +80,9 @@ The pipeline also writes `model_small.glb` (textures shrunk to 1536 px and re-co
 ### B-24 Fast coverage check: shrink photos on the phone  P1 S  [done]
 The coverage check now uploads 1024 px copies (native Kotlin decode at reduced size, JPEG 85, orientation and focal length kept) instead of the originals; originals are never touched, a photo that cannot be shrunk is sent unchanged. 12 photos of 4000x3000 (47 MB) became a 1.07 MB zip; on the emulator (debug build, slow CPU) preparing them took about 3 s. At 10 Mbit/s up that is roughly 38 s of upload saved per 12 photos. Full builds still upload the originals (texture quality depends on them). Unit-tested with an injected shrinker; native path verified on the emulator only.
 
+### B-25 Capture coaching  P1 S  [done]
+"Getting a good scan" sheet the first time the camera opens (move not just turn, overlap, texture, light, hold still), reopenable from a help button; a live coach line on the preview: where to stand, "turn toward the empty part of the ring: N directions to go", "full circle: take a few steps sideways and go again", then "tap the grid button to check for gaps". Logic and sheet unit-tested; shown on the emulator. Whether it raises first-scan success on real phones is unmeasured.
+
 ### B-15 Account + purchase flow  P2 L  (deferred: no monetisation yet)
 
 ### B-16 Store listing assets  P0 M  [drafted: see STORE_LISTING.md]

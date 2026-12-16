@@ -67,3 +67,22 @@ CoverageAdvice adviceFor(Map<String, dynamic>? coverage, HeadingCoverage heading
         'places, then check again.$where',
   );
 }
+
+/// One short instruction for what to do next while shooting, from how many photos there are
+/// and how much of the compass ring is filled. Null when there is nothing useful to add.
+/// Turning on the spot gives no depth, so after a full circle the advice is to move and go again.
+String? captureCoach({required int photos, required HeadingCoverage heading, bool checked = false}) {
+  final filled = heading.filled, bins = heading.bins;
+  if (photos == 0) return 'Stand in a corner facing the far wall. Tap Auto and turn slowly.';
+  if (photos < 8) return null; // let the first shots happen
+  final nearlyFull = filled >= bins * 5 ~/ 6;
+  if (nearlyFull && photos < 30) {
+    return 'Full circle. Take a few steps sideways and turn again from the new spot.';
+  }
+  if (!nearlyFull && filled >= bins ~/ 3) {
+    final left = bins - filled;
+    return 'Turn toward the empty part of the ring: $left directions to go.';
+  }
+  if (nearlyFull && !checked) return 'Good start. Tap the grid button to check for gaps before you leave.';
+  return null;
+}

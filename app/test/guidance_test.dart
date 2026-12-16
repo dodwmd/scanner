@@ -50,4 +50,25 @@ void main() {
       expect(adviceFor(null, full).detail, contains('pink'));
     });
   });
+
+  group('captureCoach', () {
+    final full = covering([for (var d = 0.0; d < 360; d += 15) d]);
+    final half = covering([for (var d = 0.0; d < 180; d += 15) d]);
+    test('first shot: where to stand', () {
+      expect(captureCoach(photos: 0, heading: HeadingCoverage()), contains('corner'));
+    });
+    test('quiet while the first photos happen', () {
+      expect(captureCoach(photos: 5, heading: half), isNull);
+    });
+    test('half a circle: turn toward the empty part', () {
+      expect(captureCoach(photos: 14, heading: half), contains('12 directions'));
+    });
+    test('full circle but few photos: move and go again', () {
+      expect(captureCoach(photos: 24, heading: full), contains('steps sideways'));
+    });
+    test('plenty of photos: suggest the check, once', () {
+      expect(captureCoach(photos: 45, heading: full), contains('grid button'));
+      expect(captureCoach(photos: 45, heading: full, checked: true), isNull);
+    });
+  });
 }

@@ -4,6 +4,7 @@ import 'dart:math' as math;
 
 import 'package:camera/camera.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:flutter/services.dart';
 import 'package:sensors_plus/sensors_plus.dart';
@@ -12,6 +13,8 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 import '../cloud/client.dart';
 import '../theme.dart';
 import 'auto.dart';
+import 'capture_tips.dart';
+import 'guidance.dart';
 import 'coverage_check.dart';
 import 'orientation.dart';
 import '../storage.dart';
@@ -96,6 +99,7 @@ class _CapturePageState extends State<CapturePage> {
     }
     if (!mounted) return c.dispose();
     setState(() => _cam = c);
+    _maybeShowTips();
 
     _subs.add(accelerometerEventStream(samplingPeriod: SensorInterval.uiInterval).listen((e) {
       _accel = [e.x, e.y, e.z];
@@ -111,6 +115,14 @@ class _CapturePageState extends State<CapturePage> {
       _gyroMag = _gyroMag * 0.7 + m * 0.3; // smooth
       if (mounted) setState(() {});
     }));
+  }
+
+  /// The first time the camera opens on this phone, show how to get a good scan.
+  Future<void> _maybeShowTips() async {
+    final store = CaptureTipsStore(await getApplicationDocumentsDirectory());
+    if (await store.seen || !mounted) return;
+    await store.markSeen();
+    if (mounted) await showCaptureTips(context);
   }
 
   void _updateHeading() {
@@ -223,6 +235,9 @@ class _CapturePageState extends State<CapturePage> {
     }
   }
 
+  String? _coachLine() =>
+      captureCoach(photos: s.photos.length, heading: _coverage, checked: s.lastCheck != null);
+
   /// One line about the last coverage check, e.g. "Last check: 8% gaps, 5 photos since".
   String? _checkLine() {
     final c = s.lastCheck;
@@ -256,6 +271,11 @@ class _CapturePageState extends State<CapturePage> {
         title: const Text('Capture'),
         actions: [
           IconButton(
+            tooltip: 'Tips for a good scan',
+            icon: const Icon(Icons.help_outline),
+            onPressed: () => showCaptureTips(context),
+          ),
+          IconButton(
             tooltip: 'Check coverage (pink = gaps)',
             icon: const Icon(Icons.grid_on),
             onPressed: cam == null ? null : _checkCoverage,
@@ -281,6 +301,8 @@ class _CapturePageState extends State<CapturePage> {
                     child: Stack(alignment: Alignment.center, children: [
                       Center(child: CameraPreview(cam)),
                       Positioned(top: 12, left: 16, right: 16, child: Center(child: _Hud(moving: moving, msg: _lastMsg, bad: _lastBad, heading: _heading, auto: _auto, check: _checkLine()))),
+                      if (_coachLine() case final line?)
+                        Positioned(left: 12, right: 108, bottom: 12, child: _Coach(line)),
                       Positioned(right: 12, bottom: 12, child: _CoverageRing(coverage: _coverage, heading: _heading)),
                     ]),
                   ),
@@ -464,6 +486,26 @@ class _Hud extends StatelessWidget {
       ),
     ));
   }
+}
+
+/// What to do next, in a small card over the bottom of the preview.
+class _Coach extends StatelessWidget {
+  const _Coach(this.text);
+  final String text;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+        liveRegion: true,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          decoration: BoxDecoration(
+            color: const Color(0xCC0E1012),
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: Palette.hairline),
+          ),
+          child: Text(text, style: const TextStyle(fontSize: 13, height: 1.35, fontWeight: FontWeight.w600)),
+        ),
+      );
 }
 
 /// Ring of compass sectors: filled = photographed, needle = where the camera points now.
