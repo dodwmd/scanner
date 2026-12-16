@@ -22,6 +22,7 @@ class FakeServer {
   bool dropAfterStoring = false;
   int polls = 0;
   bool hasSmall = false;
+  int? statusCode; // make /status fail with this code
 
   Future<void> start() async {
     http = await HttpServer.bind('127.0.0.1', 0);
@@ -83,6 +84,12 @@ class FakeServer {
         {'id': 'bbbbbbbbbbbbbbbb', 'status': 'failed', 'quality': 'medium', 'created': 1.0, 'error': 'exit 1: boom'},
       ]);
     }
+    if (path == '/status') {
+      return statusCode == null
+          ? json(req, 200, {'api': 2, 'queued': 1, 'running': 1, 'jobs': 4, 'free_bytes': 3 << 30})
+          : json(req, statusCode!, {'error': 'x'});
+    }
+    if (path == '/health') return json(req, 200, {'ok': true});
     if (path.endsWith('model_obj.zip')) {
       req.response.add(utf8.encode('PK-obj'));
       return req.response.close();
@@ -166,6 +173,35 @@ void main() {
     fake.hasSmall = true;
     expect(await c.downloadViewModel(jobId, f), true);
     expect(f.readAsStringSync(), 'small');
+  });
+
+  group('connection check', () {
+    test('describes a healthy server, including low disk', () async {
+      final r = await ScannerClient(cfg()).check();
+      expect(r.ok, isTrue);
+      expect(r.message, contains('2 jobs in progress'));
+      expect(r.message, contains('3.0 GB free'));
+      expect(r.message, contains('Disk space is low'));
+    });
+    test('wrong token, older server, unreachable server', () async {
+      expect((await ScannerClient(cfg(token: 'bad')).check()).message, contains('rejected the access token'));
+      fake.statusCode = 404;
+      final old = await ScannerClient(cfg()).check();
+      expect(old.ok, isTrue);
+      expect(old.message, contains('older server'));
+      final settings = cfg();
+      await fake.close();
+      final gone = await ScannerClient(settings).check();
+      expect(gone.ok, isFalse);
+      expect(gone.message, contains("Can't reach"));
+      fake = FakeServer();
+      await fake.start();
+    });
+    test('a server newer than the app asks for an update', () {
+      expect(describeStatus({'api': 99}).message, contains('Update Meshwalk'));
+      expect(describeStatus({'api': 99}).ok, isFalse);
+      expect(describeStatus({'api': 2, 'running': 0, 'queued': 0}).message, contains('idle'));
+    });
   });
 
   test('OBJ package downloads to the given file', () async {

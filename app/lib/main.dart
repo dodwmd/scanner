@@ -178,6 +178,8 @@ class _ScansPageState extends State<ScansPage> with WidgetsBindingObserver {
     final url = TextEditingController(text: _settings.url);
     final token = TextEditingController(text: _settings.token);
     var quality = _settings.quality;
+    ServerCheck? check;
+    var checking = false;
     final ok = await showDialog<bool>(
       context: context,
       builder: (c) => StatefulBuilder(
@@ -225,6 +227,42 @@ class _ScansPageState extends State<ScansPage> with WidgetsBindingObserver {
                 ],
                 onChanged: (v) => setD(() => quality = v ?? quality),
               ),
+              const SizedBox(height: 12),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: OutlinedButton.icon(
+                  onPressed: checking || url.text.trim().isEmpty
+                      ? null
+                      : () async {
+                          setD(() {
+                            checking = true;
+                            check = null;
+                          });
+                          final r = await ScannerClient(
+                            CloudSettings(url: url.text.trim(), token: token.text.trim()),
+                          ).check();
+                          setD(() {
+                            checking = false;
+                            check = r;
+                          });
+                        },
+                  icon: checking
+                      ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                      : const Icon(Icons.wifi_tethering),
+                  label: const Text('Test connection'),
+                ),
+              ),
+              if (check != null)
+                Semantics(
+                  liveRegion: true,
+                  child: Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: Text(
+                      check!.message,
+                      style: TextStyle(color: check!.ok ? Palette.accent : Palette.warn, height: 1.35),
+                    ),
+                  ),
+                ),
             ],
           )),
           actions: [

@@ -122,6 +122,30 @@ class _OffsetMismatch implements Exception {
   final int offset;
 }
 
+/// The server protocol version this app understands (server/server.py API_VERSION).
+const supportedApi = 2;
+
+/// Result of "Test connection": [ok] and one plain sentence for the user.
+class ServerCheck {
+  const ServerCheck(this.ok, this.message);
+  final bool ok;
+  final String message;
+}
+
+/// Pure so it can be tested: turn the /status answer into a sentence.
+ServerCheck describeStatus(Map<String, dynamic> j) {
+  final api = (j['api'] as num?)?.toInt();
+  if (api != null && api > supportedApi) {
+    return const ServerCheck(false, 'Connected, but this server is newer than the app. Update Meshwalk.');
+  }
+  final running = (j['running'] as num?)?.toInt() ?? 0, queued = (j['queued'] as num?)?.toInt() ?? 0;
+  final free = (j['free_bytes'] as num?)?.toInt();
+  final busy = running + queued == 0 ? 'idle' : '${running + queued} job${running + queued == 1 ? '' : 's'} in progress';
+  final gb = free == null ? '' : ', ${(free / (1 << 30)).toStringAsFixed(free < (10 << 30) ? 1 : 0)} GB free';
+  final low = free != null && free < (5 << 30) ? ' Disk space is low: large scans may be refused.' : '';
+  return ServerCheck(true, 'Connected. The server is $busy$gb.$low');
+}
+
 /// Minimal client for server/server.py (dart:io only, no extra dependencies).
 class ScannerClient {
   ScannerClient(this.settings);
@@ -292,6 +316,33 @@ class ScannerClient {
     if (resp.statusCode != 200) _fail(resp.statusCode, body);
     return JobStatus.fromJson(jsonDecode(body) as Map<String, dynamic>);
   });
+
+  /// Reachability, token and compatibility in one call, for the settings screen.
+  Future<ServerCheck> check() async {
+    try {
+      return await _guard((c) async {
+        final resp = await (await _open(c, 'GET', _uri('/status'))).close();
+        final body = await utf8.decodeStream(resp);
+        if (resp.statusCode == 401) {
+          return const ServerCheck(false, 'The server is there, but it rejected the access token.');
+        }
+        if (resp.statusCode == 404) {
+          // an older server without /status: reachable is all we can say
+          final h = await (await _open(c, 'GET', _uri('/health'))).close();
+          await h.drain<void>();
+          return h.statusCode == 200
+              ? const ServerCheck(true, 'Connected. This is an older server: it works, but some newer features are missing.')
+              : const ServerCheck(false, 'Something answered, but it is not a Meshwalk server.');
+        }
+        if (resp.statusCode != 200) return ServerCheck(false, 'The server answered with an error (${resp.statusCode}).');
+        return describeStatus(jsonDecode(body) as Map<String, dynamic>);
+      });
+    } on CloudException catch (e) {
+      return ServerCheck(false, "Can't reach the server. Check the address and your connection. (${e.message})");
+    } on FormatException {
+      return const ServerCheck(false, 'Something answered, but it is not a Meshwalk server.');
+    }
+  }
 
   /// Every job on the server, newest first.
   Future<List<JobStatus>> listJobs() => _guard((c) async {

@@ -23,6 +23,7 @@ Auth: if SCANNER_TOKEN is set, every route except /health needs
 `Authorization: Bearer <token>`.
 
 Env: SCANNER_DATA (default ./data), SCANNER_MAX_UPLOAD_MB (default 2048),
+SCANNER_RETENTION_DAYS (default 0 = keep forever: finished jobs older than this are deleted hourly),
 SCANNER_PIPELINE (default ../pipeline/reconstruct.py), SCANNER_PORT (8080),
 SCANNER_HOST (127.0.0.1; use 0.0.0.0 behind a TLS proxy).
 Jobs run one at a time; state lives in <data>/<id>/job.json and survives restarts.
@@ -36,11 +37,15 @@ QUALITIES = ("check", "low", "medium", "high")
 ID_RE = re.compile(r"^[0-9a-f]{16}$")
 UPLOAD_TTL = 24 * 3600  # unfinished resumable uploads are dropped after this
 MAX_CHUNK = 32 << 20
+API_VERSION = 2  # bump when the app must be newer/older to talk to this server
+FREE_MARGIN = 3  # refuse an upload unless the disk has this many times its size free (zip + extracted + work)
 STAGE_RE = re.compile(r"\] \$ (?:\S*/)?(\S+)(?: (\S+))?")
 
 
 class Store:
     """Job state on disk plus a single-worker queue."""
+
+    retention_days = 0
 
     def __init__(self, data: Path, pipeline: Path):
         self.data, self.pipeline = data, pipeline
@@ -83,6 +88,28 @@ class Store:
                 j["status"] = "queued"
             if j["status"] == "queued":
                 self.q.put(j["id"])
+
+    def prune(self, days, now=None):
+        """Delete finished (done/failed) jobs older than [days] days. Returns how many were removed.
+        Running, queued and unfinished uploads are never touched."""
+        if not days or days <= 0:
+            return 0
+        cutoff = (now or time.time()) - days * 86400
+        n = 0
+        for j in self.list():
+            if j["status"] in ("done", "failed") and (j.get("finished") or j.get("created", 0)) < cutoff:
+                shutil.rmtree(self.dir(j["id"]), ignore_errors=True)
+                n += 1
+        return n
+
+    def counts(self):
+        c = {"queued": 0, "running": 0, "done": 0, "failed": 0, "uploading": 0}
+        for j in self.list():
+            c[j["status"]] = c.get(j["status"], 0) + 1
+        return c
+
+    def free_bytes(self):
+        return shutil.disk_usage(self.data).free
 
     def retry(self, jid, restart=False):
         """Re-queue a failed job. Returns an error string, or None on success."""
@@ -229,9 +256,15 @@ class Handler(BaseHTTPRequestHandler):
         url = urlparse(self.path)
         parts = [p for p in url.path.split("/") if p]
         if parts == ["health"]:
-            return self._json(200, {"ok": True})
+            return self._json(200, {"ok": True, "api": API_VERSION})
         if not self._authed():
             return self._json(401, {"error": "unauthorized"})
+        if parts == ["status"]:
+            c = self.store.counts()
+            return self._json(200, {
+                "api": API_VERSION, "queued": c["queued"], "running": c["running"], "jobs": sum(c.values()),
+                "free_bytes": self.store.free_bytes(), "max_upload": self.max_upload,
+                "retention_days": self.store.retention_days})
         if len(parts) == 2 and parts[0] == "uploads" and ID_RE.match(parts[1]):
             job, have = self._upload_state(parts[1])
             if job is None:
@@ -374,6 +407,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(411, {"error": "Content-Length required"})
         if length <= 0 or length > self.max_upload:
             return self._json(413, {"error": f"upload must be 1..{self.max_upload} bytes"})
+        if self.store.free_bytes() < length * FREE_MARGIN:
+            return self._json(507, {"error": "the server is low on disk space; free some space or ask the operator"})
         jid = self.store.new_job(quality)
         dest = self.store.dir(jid) / "scan.zip"
         try:
@@ -395,9 +430,18 @@ class Handler(BaseHTTPRequestHandler):
         self._json(202, {"id": jid})
 
 
-def make_server(host, port, data, pipeline, token=None, max_upload=2 << 30):
-    handler = type("H", (Handler,), {"store": Store(Path(data), Path(pipeline)),
-                                      "token": token, "max_upload": max_upload})
+def make_server(host, port, data, pipeline, token=None, max_upload=2 << 30, retention_days=0):
+    store = Store(Path(data), Path(pipeline))
+    store.retention_days = retention_days
+    if retention_days:
+        def sweep():
+            while True:
+                n = store.prune(retention_days)
+                if n:
+                    print(f"retention: removed {n} finished job(s) older than {retention_days} days", file=sys.stderr)
+                time.sleep(3600)
+        threading.Thread(target=sweep, daemon=True).start()
+    handler = type("H", (Handler,), {"store": store, "token": token, "max_upload": max_upload})
     return ThreadingHTTPServer((host, port), handler)
 
 
@@ -408,7 +452,8 @@ def main():
         os.environ.get("SCANNER_DATA", here / "data"),
         os.environ.get("SCANNER_PIPELINE", here.parent / "pipeline" / "reconstruct.py"),
         os.environ.get("SCANNER_TOKEN") or None,
-        int(float(os.environ.get("SCANNER_MAX_UPLOAD_MB", "2048")) * (1 << 20)))
+        int(float(os.environ.get("SCANNER_MAX_UPLOAD_MB", "2048")) * (1 << 20)),
+        float(os.environ.get("SCANNER_RETENTION_DAYS", "0")))
     if not os.environ.get("SCANNER_TOKEN"):
         print("WARNING: SCANNER_TOKEN not set; the API is unauthenticated", file=sys.stderr)
     print(f"listening on {srv.server_address[0]}:{srv.server_address[1]}", file=sys.stderr)

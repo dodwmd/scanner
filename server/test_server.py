@@ -254,12 +254,46 @@ class Retry(Base):
         self.assertEqual(self.req(f"/jobs/{jid}/retry", "POST")[0], 409)  # no scan.zip left
 
 
+class Operations(Base):
+    def test_status_needs_no_token_when_open_and_reports_counts(self):
+        code, b = self.req("/status")
+        self.assertEqual(code, 200)
+        st = json.loads(b)
+        self.assertEqual(st["api"], server.API_VERSION)
+        self.assertEqual(st["jobs"], 0)
+        self.assertGreater(st["free_bytes"], 0)
+        self.assertEqual(st["max_upload"], 10_000)
+        self.assertEqual(json.loads(self.req("/health")[1])["api"], server.API_VERSION)
+
+    def test_prune_removes_only_old_finished_jobs(self):
+        store = self.srv.RequestHandlerClass.store
+        now = time.time()
+        for jid, status, age in [("a" * 16, "done", 40), ("b" * 16, "failed", 40), ("c" * 16, "done", 5),
+                                 ("d" * 16, "running", 90), ("e" * 16, "queued", 90), ("f" * 16, "uploading", 90)]:
+            store.dir(jid).mkdir(parents=True)
+            store.write(jid, status=status, created=now - age * 86400, finished=now - age * 86400)
+        self.assertEqual(store.prune(30), 2)
+        left = {j["id"][0] for j in store.list()}
+        self.assertEqual(left, set("cdef"))
+        self.assertEqual(store.prune(0), 0)  # 0 = keep forever
+
+    def test_upload_refused_when_the_disk_is_nearly_full(self):
+        store = self.srv.RequestHandlerClass.store
+        store.free_bytes = lambda: 10
+        code, b = self.req("/jobs?quality=low", "POST", make_zip())
+        self.assertEqual(code, 507)
+        self.assertIn("disk", json.loads(b)["error"])
+        self.assertEqual(self.req("/jobs")[0], 200)
+        self.assertEqual(json.loads(self.req("/jobs")[1]), [])  # nothing half-created
+
+
 class Auth(Base):
     token = "s3cret"
 
     def test_token_required(self):
         self.assertEqual(self.req("/health")[0], 200)
         self.assertEqual(self.req("/jobs")[0], 401)
+        self.assertEqual(self.req("/status")[0], 401)
         self.assertEqual(self.req("/jobs", "POST", make_zip())[0], 401)
         self.assertEqual(self.req("/jobs/0123456789abcdef/retry", "POST")[0], 401)
         self.assertEqual(self.req("/jobs", headers={"Authorization": "Bearer nope"})[0], 401)

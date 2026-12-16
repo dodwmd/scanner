@@ -97,6 +97,9 @@ Scan menu: "Add photos" (reopens capture on the same scan, gap dots and last-che
 ### B-29 Scan management  P2 S  [done]
 Rename (dialog, 60 characters, saved to session.json), sort (newest, oldest, name, largest) and a storage line ("3 scans, 91 photos, 18 MB on this phone") on the scan list. Not done: search and bulk delete (little value under about 20 scans).
 
+### B-30 Server operations: status, retention, disk guard, test connection  P1 S  [done]
+Server: authed `/status` (api version, queue, free disk, upload limit, retention), `/health` now reports the api version; optional `SCANNER_RETENTION_DAYS` deletes finished jobs older than N days hourly (default off: keeping or deleting a user's models is the operator's call; running, queued and unfinished jobs are never touched); uploads are refused with a plain 507 when free disk is under 3x the upload size. App: "Test connection" in server settings says reachable / wrong token / older server / newer than the app / low disk, in a sentence. Server tests (23) and client tests cover each case; emulator-verified ("Connected. The server is idle, 40 GB free."). Not done: a standalone status screen (the dialog covers the need), per-user quotas (needs accounts).
+
 ### B-15 Account + purchase flow  P2 L  (deferred: no monetisation yet)
 
 ### B-16 Store listing assets  P0 M  [drafted: see STORE_LISTING.md]
