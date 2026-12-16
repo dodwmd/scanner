@@ -100,6 +100,9 @@ Rename (dialog, 60 characters, saved to session.json), sort (newest, oldest, nam
 ### B-30 Server operations: status, retention, disk guard, test connection  P1 S  [done]
 Server: authed `/status` (api version, queue, free disk, upload limit, retention), `/health` now reports the api version; optional `SCANNER_RETENTION_DAYS` deletes finished jobs older than N days hourly (default off: keeping or deleting a user's models is the operator's call; running, queued and unfinished jobs are never touched); uploads are refused with a plain 507 when free disk is under 3x the upload size. App: "Test connection" in server settings says reachable / wrong token / older server / newer than the app / low disk, in a sentence. Server tests (23) and client tests cover each case; emulator-verified ("Connected. The server is idle, 40 GB free."). Not done: a standalone status screen (the dialog covers the need), per-user quotas (needs accounts).
 
+### B-31 Fewer holes in finished models  P1 S  [done, measured on one scan]
+Low/medium/high builds now pass `--close-holes 150` to ReconstructMesh (default was 30); the coverage check keeps 30 so real holes still show as gaps. Measured on the real 128-photo `out/south-low` dense cloud (same input, only the option changed): open border edges 5140 -> 3503 (-32%), surface area +6%, build time unchanged. 500 was tried and rejected (border -52% but +37% surface, i.e. large invented patches). `--free-space-support 1` gave fewer fragments (296 -> 233) but less hole closing; not adopted. Not done: judged only by border/area counts on one outdoor-ish scan, not by looking at textured renders of indoor scenes; blank-wall patchiness is a photo-overlap problem the coaching tries to prevent, not something meshing fixes.
+
 ### B-15 Account + purchase flow  P2 L  (deferred: no monetisation yet)
 
 ### B-16 Store listing assets  P0 M  [drafted: see STORE_LISTING.md]

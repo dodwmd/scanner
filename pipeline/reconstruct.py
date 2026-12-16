@@ -24,11 +24,14 @@ IMAGE = os.environ.get("SCANNER_IMAGE", "scanner-pipeline")
 
 # quality -> SIFT max image size, OpenMVS resolution-level, target mesh faces, texture size
 QUALITY = {
-    "low":    dict(max_size=1600, res_level=2, faces=100_000, tex=4096),
-    "medium": dict(max_size=2400, res_level=1, faces=200_000, tex=4096),
-    "high":   dict(max_size=3200, res_level=0, faces=500_000, tex=8192),
+    # holes: ReconstructMesh --close-holes (max edges of a hole to fill). 150 closes about a third of the
+    # open border on a real 128-photo scan for +6% surface; 500 fabricated +37% surface, too much.
+    "low":    dict(max_size=1600, res_level=2, faces=100_000, tex=4096, holes=150),
+    "medium": dict(max_size=2400, res_level=1, faces=200_000, tex=4096, holes=150),
+    "high":   dict(max_size=3200, res_level=0, faces=500_000, tex=8192, holes=150),
     # "check": a minutes-not-hours coarse mesh, coloured pink where the photos don't cover it
-    "check":  dict(max_size=640, res_level=0, faces=40_000, tex=1024, coverage=True),
+    # (the check keeps the default 30 so holes stay visible as gaps)
+    "check":  dict(max_size=640, res_level=0, faces=40_000, tex=1024, coverage=True, holes=30),
 }
 
 
@@ -354,7 +357,8 @@ def main():
     mesh_ply = mvs / "scene_dense_mesh.ply"
     if needed("mesh", mesh_ply):
         run("ReconstructMesh", [dense_mvs, "-w", mvs, "--target-face-num", q["faces"],
-                                           "--remove-spurious", a.spurious], mounts, gpu)
+                                           "--remove-spurious", a.spurious,
+                                           "--close-holes", q["holes"]], mounts, gpu)
 
     mesh_clean = mvs / "scene_dense_mesh_clean.ply"
     if needed("clean", mesh_clean):
