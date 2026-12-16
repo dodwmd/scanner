@@ -12,6 +12,8 @@
   GET  /jobs/<id>/model.glb            -> the textured mesh (once done)
   GET  /jobs/<id>/preview.png          -> preview render (if produced)
   GET  /jobs/<id>/log                  -> pipeline output (text)
+  POST /jobs/<id>/retry[?restart=1]    -> re-queue a failed job: continues from the last finished
+                                          stage, or starts from scratch with restart=1
   DELETE /jobs/<id>                    -> remove a job and its files (not while running)
   GET  /health
 
@@ -79,6 +81,24 @@ class Store:
                 j["status"] = "queued"
             if j["status"] == "queued":
                 self.q.put(j["id"])
+
+    def retry(self, jid, restart=False):
+        """Re-queue a failed job. Returns an error string, or None on success."""
+        with self.lock:
+            job = self.read(jid)
+            if not job:
+                return "no such job"
+            if job["status"] != "failed":
+                return f"job is {job['status']}, only failed jobs can be retried"
+            if not (self.dir(jid) / "scan.zip").exists():
+                return "the uploaded scan is gone; upload it again"
+        if restart:
+            shutil.rmtree(self.dir(jid) / "work", ignore_errors=True)
+        with open(self.dir(jid) / "log.txt", "ab") as f:
+            f.write(f"\n=== retry ({'from scratch' if restart else 'continuing'}) ===\n".encode())
+        self.write(jid, status="queued", error=None, stage=None, finished=None)
+        self.q.put(jid)
+        return None
 
     def new_job(self, quality):
         jid = secrets.token_hex(8)
@@ -307,6 +327,17 @@ class Handler(BaseHTTPRequestHandler):
             if not self._authed():
                 return self._json(401, {"error": "unauthorized"})
             return self._create_upload(url)
+        m = re.match(r"^/jobs/([0-9a-f]{16})/retry/?$", url.path)
+        if m:
+            if not self._authed():
+                return self._json(401, {"error": "unauthorized"})
+            restart = parse_qs(url.query).get("restart", ["0"])[0] in ("1", "true")
+            err = self.store.retry(m.group(1), restart)
+            if err == "no such job":
+                return self._json(404, {"error": err})
+            if err:
+                return self._json(409, {"error": err})
+            return self._json(202, {"id": m.group(1)})
         if url.path.rstrip("/") != "/jobs":
             return self._json(404, {"error": "not found"})
         if not self._authed():

@@ -10,6 +10,7 @@ import 'capture/capture_page.dart';
 import 'capture/export.dart';
 import 'capture/session.dart';
 import 'cloud/client.dart';
+import 'cloud/retry.dart';
 import 'cloud/server_page.dart';
 import 'viewer/model_page.dart';
 
@@ -376,6 +377,18 @@ class _ScansPageState extends State<ScansPage> {
                                   (job?.isProcessing ?? false)
                               ? null
                               : () => _upload(s),
+                        ),
+                      if (job?.status == 'failed')
+                        IconButton(
+                          tooltip: 'Retry on server',
+                          icon: const Icon(Icons.replay),
+                          onPressed: () async {
+                            final id = s.jobId!;
+                            if (await retryFailedJob(context, ScannerClient(_settings), id, job!.error)) {
+                              setState(() => _jobs.remove(id)); // forget the old failure; poll shows the new state
+                              _refreshJobs();
+                            }
+                          },
                         ),
                       IconButton(
                         tooltip: 'Export zip',

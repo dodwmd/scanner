@@ -179,6 +179,51 @@ class Failure(Base):
         self.assertIn("ReconstructMesh", j["error"])
 
 
+class Retry(Base):
+    # fails the first time (no marker file yet), succeeds afterwards
+    stub = textwrap.dedent("""
+        import sys
+        from pathlib import Path
+        work = Path(sys.argv[2]); work.mkdir(parents=True, exist_ok=True)
+        marker = work / "stage_done"
+        if not marker.exists():
+            marker.write_text("x")
+            print("FAILED: boom"); sys.exit(1)
+        (work / "model.glb").write_bytes(b"glTF-stub")
+    """)
+
+    def failed_job(self):
+        jid = json.loads(self.req("/jobs", "POST", make_zip())[1])["id"]
+        self.assertEqual(self.wait(jid, {"done", "failed"})["status"], "failed")
+        return jid
+
+    def test_retry_continues_and_succeeds(self):
+        jid = self.failed_job()
+        code, b = self.req(f"/jobs/{jid}/retry", "POST")
+        self.assertEqual((code, json.loads(b)["id"]), (202, jid))
+        j = self.wait(jid, {"done", "failed"})
+        self.assertEqual(j["status"], "done", j)
+        self.assertIsNone(j["error"])
+        self.assertIn("=== retry (continuing) ===", self.req(f"/jobs/{jid}/log")[1].decode())
+
+    def test_restart_wipes_work_dir(self):
+        jid = self.failed_job()
+        self.assertTrue((Path(self.tmp.name) / "data" / jid / "work" / "stage_done").exists())
+        self.req(f"/jobs/{jid}/retry?restart=1", "POST")
+        j = self.wait(jid, {"done", "failed"})
+        # work was wiped, so the stub failed again as on a first run
+        self.assertEqual(j["status"], "failed")
+        self.assertIn("from scratch", self.req(f"/jobs/{jid}/log")[1].decode())
+
+    def test_only_failed_jobs_retry(self):
+        store = self.srv.RequestHandlerClass.store
+        jid = store.new_job("low")
+        self.assertEqual(self.req(f"/jobs/{jid}/retry", "POST")[0], 409)  # uploading
+        self.assertEqual(self.req("/jobs/0123456789abcdef/retry", "POST")[0], 404)
+        store.write(jid, status="failed")
+        self.assertEqual(self.req(f"/jobs/{jid}/retry", "POST")[0], 409)  # no scan.zip left
+
+
 class Auth(Base):
     token = "s3cret"
 
@@ -186,6 +231,7 @@ class Auth(Base):
         self.assertEqual(self.req("/health")[0], 200)
         self.assertEqual(self.req("/jobs")[0], 401)
         self.assertEqual(self.req("/jobs", "POST", make_zip())[0], 401)
+        self.assertEqual(self.req("/jobs/0123456789abcdef/retry", "POST")[0], 401)
         self.assertEqual(self.req("/jobs", headers={"Authorization": "Bearer nope"})[0], 401)
         h = {"Authorization": "Bearer s3cret"}
         code, b = self.req("/jobs", "POST", make_zip(), h)

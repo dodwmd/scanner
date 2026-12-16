@@ -5,6 +5,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../viewer/model_page.dart';
 import 'client.dart';
+import 'retry.dart';
 
 /// Every job on the reconstruction server: open finished models (downloaded to the
 /// phone and cached for offline viewing), or delete jobs you no longer need.
@@ -133,6 +134,14 @@ class _ServerPageState extends State<ServerPage> {
                                 const SizedBox(width: 24, height: 24, child: CircularProgressIndicator(strokeWidth: 2))
                               else if (j.status == 'done')
                                 IconButton(tooltip: 'Download & view', icon: const Icon(Icons.view_in_ar), onPressed: () => _open(j)),
+                              if (j.status == 'failed' && !_busy.contains(j.id))
+                                IconButton(
+                                  tooltip: 'Retry',
+                                  icon: const Icon(Icons.replay),
+                                  onPressed: () async {
+                                    if (await retryFailedJob(context, _client, j.id, j.error)) _load();
+                                  },
+                                ),
                               IconButton(
                                 tooltip: 'Delete from server',
                                 icon: const Icon(Icons.delete_outline),

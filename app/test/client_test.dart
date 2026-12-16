@@ -71,6 +71,11 @@ class FakeServer {
       }
     }
     if (req.method == 'DELETE') return json(req, 200, {'deleted': 'x'});
+    if (req.method == 'POST' && path.endsWith('/retry')) {
+      return req.uri.path.contains('cccccccccccccccc')
+          ? json(req, 409, {'error': 'job is running, only failed jobs can be retried'})
+          : json(req, 202, {'id': 'x'});
+    }
     if (req.method == 'GET' && path == '/jobs') {
       return json(req, 200, [
         {'id': 'aaaaaaaaaaaaaaaa', 'status': 'done', 'quality': 'low', 'created': 1797372916.5, 'size': 4533844, 'stage': 'done', 'error': null},
@@ -218,6 +223,18 @@ void main() {
     expect(JobStatus(id: 'x', status: 'uploading').label, contains('resume'));
     await c.deleteJob('aaaaaaaaaaaaaaaa');
     expect(fake.seen.last, startsWith('DELETE /jobs/aaaaaaaaaaaaaaaa'));
+  });
+
+  test('retry requests continue/restart; rejection is readable', () async {
+    final c = ScannerClient(cfg());
+    await c.retryJob('bbbbbbbbbbbbbbbb');
+    expect(fake.seen.last, startsWith('POST /jobs/bbbbbbbbbbbbbbbb/retry '));
+    await c.retryJob('bbbbbbbbbbbbbbbb', restart: true);
+    expect(fake.seen.last, startsWith('POST /jobs/bbbbbbbbbbbbbbbb/retry?restart=1'));
+    await expectLater(
+      c.retryJob('cccccccccccccccc'),
+      throwsA(isA<CloudException>().having((e) => e.message, 'message', contains('only failed jobs'))),
+    );
   });
 
   test('unreachable server gives a readable error', () async {

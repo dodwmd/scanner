@@ -14,6 +14,7 @@ SCANNER_HOST=0.0.0.0 python3 server/server.py  # needs docker + the scanner-pipe
 | `PUT /uploads/<id>` + `Upload-Offset: K` | send bytes K… (≤ 32 MB) → `{"offset"}`; at `offset == size` the job is queued. Wrong K → `409 {"offset"}` |
 | `GET /uploads/<id>` | `{"offset","size"}`: how much the server has, to resume after a drop |
 | `POST /jobs?quality=low\|medium\|high` | single-shot upload, body = scan zip → `202 {"id"}` (no resume) |
+| `POST /jobs/<id>/retry[?restart=1]` | re-queue a failed job: continues from the last finished stage, or from scratch with `restart=1` |
 | `DELETE /jobs/<id>` | remove a job and its files (not while running) |
 | `GET /jobs`, `GET /jobs/<id>` | status: `queued` `running` `done` `failed` (+ `stage`, `error`) |
 | `GET /jobs/<id>/model.glb` · `preview.png` · `log` | results |

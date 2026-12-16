@@ -278,6 +278,18 @@ class ScannerClient {
             .toList();
       });
 
+  /// Re-queues a failed job. [restart] discards its intermediate results and starts over.
+  Future<void> retryJob(String id, {bool restart = false}) => _guard((c) async {
+    final req = await _open(
+      c,
+      'POST',
+      _uri('/jobs/$id/retry', restart ? {'restart': '1'} : null),
+    );
+    final resp = await req.close();
+    final body = await utf8.decodeStream(resp);
+    if (resp.statusCode != 202) _fail(resp.statusCode, body);
+  });
+
   Future<void> deleteJob(String id) => _guard((c) async {
         final resp = await (await _open(c, 'DELETE', _uri('/jobs/$id'))).close();
         final body = await utf8.decodeStream(resp);
