@@ -125,6 +125,9 @@ As a person with a finished model I tap the ruler, tap two points on the model a
 ### B-37 Share a picture of the current view  P2 S  [done]
 Share menu now offers "Share a picture of this view" (JPEG of the 3D view on the app background, via model-viewer `toBlob`, sent to Dart in-process and handed to the system share sheet; nothing is uploaded by the app). Verified on the emulator: the system share sheet opened with the picture preview of the sample room. Not verified: pixel quality on a high-density phone screen, and very large screens.
 
+### B-38 Fault-injection pass over the app flow  P1 S  [done]
+Ran the app on the emulator against the demo server (own port) with faults: token revoked, job deleted on the server, server down, server restarted mid-build (graceful SIGTERM and simulated crash), download attempted while the server is down. Results: B-33 and B-35 came out of this; the restart case now ends with no orphan pipeline, the app shows "Server unreachable, retrying" and then "Model ready" on its own. Found and fixed: network errors showed raw socket text ("Download failed: Cannot reach server: Connection refused"); now "Cannot reach the server. Check your connection and the server address in Server settings." and the upload-interrupted message no longer doubles the full stop. Not injected: server dying mid-upload and mid-download of a large model (covered by resumable-upload tests only), and a real flaky mobile network.
+
 ### B-15 Account + purchase flow  P2 L  (deferred: no monetisation yet)
 
 ### B-16 Store listing assets  P0 M  [drafted: see STORE_LISTING.md]

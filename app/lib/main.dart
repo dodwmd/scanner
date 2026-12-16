@@ -417,7 +417,7 @@ class _ScansPageState extends State<ScansPage> with WidgetsBindingObserver {
       if (id != null) await _watchForReady(id);
       await _reload();
     } on CloudException catch (e) {
-      _snack('Upload interrupted: ${e.message}. Tap upload to resume.');
+      _snack('Upload interrupted: ${e.message.replaceAll(RegExp(r'\.$'), '')}. Tap upload to resume.');
       await _reload();
     } catch (e) {
       _snack('Upload failed: $e');

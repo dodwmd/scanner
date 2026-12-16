@@ -210,10 +210,10 @@ class ScannerClient {
     final c = HttpClient()..connectionTimeout = const Duration(seconds: 15);
     try {
       return await body(c);
-    } on SocketException catch (e) {
-      throw CloudException('Cannot reach server: ${e.message}', retryable: true);
-    } on IOException catch (e) {
-      throw CloudException('Network error: $e', retryable: true);
+    } on SocketException {
+      throw CloudException('Cannot reach the server. Check your connection and the server address in Server settings.', retryable: true);
+    } on IOException {
+      throw CloudException('The connection was interrupted. Check your connection and try again.', retryable: true);
     } finally {
       c.close(force: true);
     }
