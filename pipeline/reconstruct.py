@@ -134,6 +134,36 @@ def pick_model(sparse):
     return max(models, key=lambda d: ((d / "images.bin").stat().st_size, d.name))
 
 
+def registered_count(model_dir):
+    """Number of images COLMAP registered in a sparse model (first uint64 of images.bin)."""
+    with open(Path(model_dir) / "images.bin", "rb") as f:
+        return struct.unpack("<Q", f.read(8))[0]
+
+
+def build_report(work, sparse, chosen):
+    """What happened to the user's photos, for the app's scan report (work/report.json).
+
+    photos: sent; blurry: dropped before reconstruction; used: registered in the model we built;
+    stray: registered only in disconnected fragments; models: how many separate models COLMAP made."""
+    work = Path(work)
+    try:
+        f = json.loads((work / "filter_report.json").read_text())
+    except (OSError, ValueError):
+        f = {}
+    kept = f.get("kept")
+    blurry = f.get("rejected_blurry", 0)
+    models = [d for d in Path(sparse).iterdir() if d.is_dir() and (d / "images.bin").exists()]
+    sizes = sorted((registered_count(d) for d in models), reverse=True)
+    used = registered_count(chosen) if chosen else 0
+    if kept is None:
+        kept = len([p for p in (work / "images").iterdir()]) if (work / "images").is_dir() else used
+    report = {"photos": kept + blurry, "blurry": blurry, "used": used,
+              "unmatched": max(0, kept - sum(sizes)), "stray": sum(sizes) - used,
+              "models": len(sizes), "model_sizes": sizes}
+    (work / "report.json").write_text(json.dumps(report))
+    return report
+
+
 def blur_score(path):
     import cv2
     img = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
@@ -301,6 +331,8 @@ def main():
         log(f"WARNING: SfM produced {len(models)} disconnected models; using the largest ({model.name}). "
             "Poor overlap between capture sections is the usual cause.")
 
+    log("report: " + json.dumps(build_report(work, sparse, model)))
+
     if needed("undistort", dense / "images"):
         size = ["--max_image_size", q["max_size"]] if q.get("coverage") else []
         run("colmap", ["image_undistorter", "--image_path", images, "--input_path", model,
@@ -343,6 +375,13 @@ def main():
             shutil.copy2(cands[0], out_glb)
     if out_glb.exists():
         finalize_glb(out_glb)
+
+    if out_glb.exists() and not q.get("coverage"):
+        try:  # phone-friendly copy; the full model stays for export. Never fail the job over this.
+            run("python3", ["/opt/mesh/slim_glb.py", out_glb, work / "model_small.glb"],
+                mounts, gpu, force_docker=True)
+        except SystemExit as e:
+            log(f"small model skipped: {e}")
 
     if out_glb.exists() and a.preview:
         run("python3", ["/opt/mesh/render_preview.py", out_glb, work / "preview.png"], mounts, gpu, force_docker=True)

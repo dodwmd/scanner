@@ -2,6 +2,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'report.dart';
+
 /// Server connection settings, persisted as settings.json next to the sessions.
 class CloudSettings {
   const CloudSettings({
@@ -48,6 +50,8 @@ class JobStatus {
     this.quality,
     this.size,
     this.coverage,
+    this.smallSize,
+    this.report,
   });
 
   final String id;
@@ -55,6 +59,12 @@ class JobStatus {
   final String? stage, error, quality;
   final DateTime? created;
   final int? size; // model bytes, once done
+
+  /// Bytes of the phone-friendly model, when the server made one.
+  final int? smallSize;
+
+  /// Which photos were used (null on older servers and coverage checks).
+  final ScanReport? report;
 
   /// For 'check' jobs: percent of the mesh that is good / weak / a gap.
   final Map<String, dynamic>? coverage;
@@ -72,6 +82,8 @@ class JobStatus {
     quality: j['quality'] as String?,
     size: (j['size'] as num?)?.toInt(),
     coverage: j['coverage'] as Map<String, dynamic>?,
+    smallSize: (j['small_size'] as num?)?.toInt(),
+    report: ScanReport.fromJson(j['report']),
     created: j['created'] is num
         ? DateTime.fromMillisecondsSinceEpoch(((j['created'] as num) * 1000).round())
         : null,
@@ -304,11 +316,24 @@ class ScannerClient {
         }
       });
 
-  Future<File> downloadModel(String id, File dest) => _guard((c) async {
+  /// The phone-friendly model (small textures) if the server has one, else the full
+  /// model. Returns true when the small one was used.
+  Future<bool> downloadViewModel(String id, File dest) async {
+    try {
+      await downloadModel(id, dest, small: true);
+      return true;
+    } on CloudException catch (e) {
+      if (e.retryable) rethrow;
+      await downloadModel(id, dest);
+      return false;
+    }
+  }
+
+  Future<File> downloadModel(String id, File dest, {bool small = false}) => _guard((c) async {
     final resp = await (await _open(
       c,
       'GET',
-      _uri('/jobs/$id/model.glb'),
+      _uri('/jobs/$id/${small ? 'model_small.glb' : 'model.glb'}'),
     )).close();
     if (resp.statusCode != 200) {
       _fail(resp.statusCode, await utf8.decodeStream(resp));

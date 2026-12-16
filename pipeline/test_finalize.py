@@ -73,5 +73,24 @@ class PickModel(unittest.TestCase):
             self.assertEqual(reconstruct.pick_model(t).name, "0")
 
 
+class Report(unittest.TestCase):
+    def model(self, root, name, n):
+        d = Path(root) / name
+        d.mkdir()
+        (d / "images.bin").write_bytes(struct.pack("<Q", n) + b"x" * n * 10)
+
+    def test_counts_used_stray_and_unmatched(self):
+        with tempfile.TemporaryDirectory() as t:
+            t = Path(t)
+            (t / "sparse").mkdir()
+            self.model(t / "sparse", "0", 3)
+            self.model(t / "sparse", "1", 40)
+            (t / "filter_report.json").write_text(json.dumps({"kept": 50, "rejected_blurry": 4}))
+            r = reconstruct.build_report(t, t / "sparse", t / "sparse" / "1")
+            self.assertEqual((r["photos"], r["blurry"], r["used"], r["stray"], r["unmatched"], r["models"]),
+                             (54, 4, 40, 3, 7, 2))
+            self.assertEqual(json.loads((t / "report.json").read_text()), r)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -5,12 +5,28 @@ import 'package:model_viewer_plus/model_viewer_plus.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../capture/guidance.dart';
+import '../cloud/report.dart';
 import '../theme.dart';
 
 /// Orbit/zoom viewer for a reconstructed GLB. Uses model-viewer (bundled JS, served
 /// from a local HTTP server inside the app), so it works offline once downloaded.
 class ModelPage extends StatelessWidget {
-  const ModelPage({super.key, required this.file, required this.title, this.coverage, this.advice, this.note});
+  const ModelPage({
+    super.key,
+    required this.file,
+    required this.title,
+    this.coverage,
+    this.advice,
+    this.note,
+    this.report,
+    this.loadFull,
+  });
+
+  /// Which photos made it into the model (shown when something is worth knowing).
+  final ScanReport? report;
+
+  /// Fetches the full-quality model for sharing, when [file] is the lighter viewing copy.
+  final Future<File> Function()? loadFull;
 
   final File file;
   final String title;
@@ -29,12 +45,16 @@ class ModelPage extends StatelessWidget {
         appBar: AppBar(
           title: Text(title),
           actions: [
+            if (report != null)
+              IconButton(
+                tooltip: 'Scan report',
+                icon: const Icon(Icons.fact_check_outlined),
+                onPressed: () => _showReport(context, report!),
+              ),
             IconButton(
               tooltip: 'Share model',
               icon: const Icon(Icons.ios_share),
-              onPressed: () => SharePlus.instance.share(
-                ShareParams(files: [XFile(file.path, mimeType: 'model/gltf-binary')], text: title),
-              ),
+              onPressed: () => _share(context),
             ),
           ],
         ),
@@ -51,6 +71,13 @@ class ModelPage extends StatelessWidget {
             ),
             if (coverage != null)
               Positioned(left: 12, right: 12, bottom: 12, child: _Legend(coverage!, advice)),
+            if (report != null && !report!.isGood && coverage == null && note == null)
+              Positioned(
+                left: 12,
+                right: 12,
+                bottom: 12,
+                child: _ReportBanner(report!, onTap: () => _showReport(context, report!)),
+              ),
             if (note != null)
               Positioned(
                 left: 12,
@@ -67,6 +94,72 @@ class ModelPage extends StatelessWidget {
                 ),
               ),
           ],
+        ),
+      );
+
+  Future<void> _share(BuildContext context) async {
+    final messenger = ScaffoldMessenger.of(context);
+    var f = file;
+    if (loadFull != null) {
+      messenger.showSnackBar(const SnackBar(content: Text('Preparing the full-quality model…')));
+      try {
+        f = await loadFull!();
+      } catch (_) {
+        messenger.hideCurrentSnackBar();
+        messenger.showSnackBar(const SnackBar(content: Text('Could not get the full model. Check your connection.')));
+        return;
+      }
+      messenger.hideCurrentSnackBar();
+    }
+    await SharePlus.instance.share(ShareParams(files: [XFile(f.path, mimeType: 'model/gltf-binary')], text: title));
+  }
+
+  static void _showReport(BuildContext context, ScanReport r) => showDialog<void>(
+        context: context,
+        builder: (c) => AlertDialog(
+          title: Text(r.headline),
+          content: Text(r.advice.isEmpty ? 'Every photo went into the model.' : r.advice),
+          actions: [TextButton(onPressed: () => Navigator.pop(c), child: const Text('OK'))],
+        ),
+      );
+}
+
+class _ReportBanner extends StatelessWidget {
+  const _ReportBanner(this.r, {required this.onTap});
+  final ScanReport r;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+        button: true,
+        label: '${r.headline}. Tap for details.',
+        child: InkWell(
+          borderRadius: BorderRadius.circular(18),
+          onTap: onTap,
+          child: Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: const Color(0xE6101316),
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(color: Palette.hairline),
+            ),
+            child: Row(children: [
+              Icon(Icons.info_outline, color: r.isPoor ? Palette.gap : Palette.warn),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+                  Text(r.headline, style: const TextStyle(fontWeight: FontWeight.w700)),
+                  const SizedBox(height: 2),
+                  Text(
+                    r.advice,
+                    maxLines: 3,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(color: Palette.muted, fontSize: 12.5, height: 1.35),
+                  ),
+                ]),
+              ),
+            ]),
+          ),
         ),
       );
 }

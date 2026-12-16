@@ -10,6 +10,7 @@ import 'capture/capture_page.dart';
 import 'capture/export.dart';
 import 'capture/session.dart';
 import 'cloud/client.dart';
+import 'cloud/report.dart';
 import 'cloud/retry.dart';
 import 'cloud/server_page.dart';
 import 'about_page.dart';
@@ -359,20 +360,46 @@ class _ScansPageState extends State<ScansPage> with WidgetsBindingObserver {
   /// Opens the 3D viewer. Always fetches the current model from the server (an
   /// older cached copy can be stale or broken) and falls back to the cache offline.
   Future<void> _openModel(CaptureSession s) async {
-    final cached = File('${s.dir.path}/model.glb');
+    // The viewing copy is small enough for a phone; the full model is fetched only to share.
+    final view = File('${s.dir.path}/model_view.glb');
+    final full = File('${s.dir.path}/model.glb');
+    final client = ScannerClient(_settings);
     _snack('Downloading model…');
+    ScanReport? report;
+    var haveView = await view.exists();
     try {
-      await ScannerClient(_settings).downloadModel(s.jobId!, cached);
+      try {
+        report = (await client.status(s.jobId!)).report;
+      } on CloudException {
+        // the report is a nicety
+      }
+      await client.downloadViewModel(s.jobId!, view);
+      haveView = true;
     } on CloudException catch (e) {
-      if (!await cached.exists()) {
+      if (!haveView && !await full.exists()) {
         _snack('Download failed: ${e.message}');
         return;
       }
     }
     if (!mounted) return;
     ScaffoldMessenger.of(context).hideCurrentSnackBar();
+    final shown = haveView ? view : full;
     await Navigator.of(context).push(
-      MaterialPageRoute(builder: (_) => ModelPage(file: cached, title: s.name)),
+      MaterialPageRoute(
+        builder: (_) => ModelPage(
+          file: shown,
+          title: s.name,
+          report: report,
+          loadFull: () async {
+            try {
+              return await client.downloadModel(s.jobId!, full);
+            } on CloudException {
+              if (await full.exists()) return full; // offline: share the copy we have
+              rethrow;
+            }
+          },
+        ),
+      ),
     );
   }
 

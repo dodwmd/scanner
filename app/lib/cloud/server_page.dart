@@ -66,7 +66,7 @@ class _ServerPageState extends State<ServerPage> {
     try {
       final f = await _cacheFile(j.id);
       try {
-        await _client.downloadModel(j.id, f);
+        await _client.downloadViewModel(j.id, f);
       } on CloudException catch (e) {
         if (!await f.exists()) {
           _snack('Download failed: ${e.message}');
@@ -75,7 +75,14 @@ class _ServerPageState extends State<ServerPage> {
       }
       if (!mounted) return;
       await Navigator.of(context).push(
-        MaterialPageRoute(builder: (_) => ModelPage(file: f, title: label(j))),
+        MaterialPageRoute(
+          builder: (_) => ModelPage(
+            file: f,
+            title: label(j),
+            report: j.report,
+            loadFull: () => _client.downloadModel(j.id, File('${f.path}.full.glb')),
+          ),
+        ),
       );
     } finally {
       if (mounted) setState(() => _busy.remove(j.id));

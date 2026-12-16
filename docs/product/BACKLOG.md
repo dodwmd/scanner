@@ -71,6 +71,12 @@ After a coverage check the viewer says how bad it is (looks complete / a few gap
 - Done and verified on the emulator against a stub server; logic unit-tested (`guidance_test.dart`).
 - Not done: pointing at the pink areas themselves. That needs the pipeline to map gap locations to compass bearings (camera poses plus the per-photo headings). Not started; cannot be validated without real reconstructions.
 
+### B-22 Scan report after a build  P1 S  [done]
+The pipeline writes `report.json` (photos sent, blurry, used, left out as a separate fragment, unmatched, number of COLMAP models); the server passes it on the job; the viewer shows "Used 86 of 90 photos" with plain advice when the scan is not clean, and a report icon always. Checked against the three real jobs on disk (88 of 90 used with a 3-photo fragment, matching the case seen). Unit-tested; emulator-verified against the stub pipeline.
+
+### B-23 Phone-friendly model  P1 S  [done]
+The pipeline also writes `model_small.glb` (textures shrunk to 1536 px and re-compressed, geometry untouched); the real 44.8 MB model becomes 7.4 MB. The app views the small copy and downloads the full model only when the user shares. Falls back to the full model on older servers. Verified in the podman image on the real model; emulator checked that viewing fetches the small file and sharing fetches the full one. Not measured: real-phone load time and memory.
+
 ### B-15 Account + purchase flow  P2 L  (deferred: no monetisation yet)
 
 ### B-16 Store listing assets  P0 M  [drafted: see STORE_LISTING.md]

@@ -21,6 +21,7 @@ class FakeServer {
   int? dropOnPut; // 1-based PUT number to cut off
   bool dropAfterStoring = false;
   int polls = 0;
+  bool hasSmall = false;
 
   Future<void> start() async {
     http = await HttpServer.bind('127.0.0.1', 0);
@@ -81,6 +82,10 @@ class FakeServer {
         {'id': 'aaaaaaaaaaaaaaaa', 'status': 'done', 'quality': 'low', 'created': 1797372916.5, 'size': 4533844, 'stage': 'done', 'error': null},
         {'id': 'bbbbbbbbbbbbbbbb', 'status': 'failed', 'quality': 'medium', 'created': 1.0, 'error': 'exit 1: boom'},
       ]);
+    }
+    if (hasSmall && path.endsWith('model_small.glb')) {
+      req.response.add(utf8.encode('small'));
+      return req.response.close();
     }
     if (path.endsWith('model.glb')) {
       req.response.add(utf8.encode('glTF-bytes'));
@@ -147,6 +152,28 @@ void main() {
     final f = await c.downloadModel(id, File('${tmp.path}/m.glb'));
     expect(f.readAsStringSync(), 'glTF-bytes');
     expect(File('${tmp.path}/m.glb.part').existsSync(), false);
+  });
+
+  test('viewing copy: small model when the server has one, full model otherwise', () async {
+    final c = ScannerClient(cfg());
+    final f = File('${tmp.path}/v.glb');
+    expect(await c.downloadViewModel(jobId, f), false);
+    expect(f.readAsStringSync(), 'glTF-bytes');
+    fake.hasSmall = true;
+    expect(await c.downloadViewModel(jobId, f), true);
+    expect(f.readAsStringSync(), 'small');
+  });
+
+  test('scan report and small size parse from a job', () {
+    final j = JobStatus.fromJson({
+      'id': 'a',
+      'status': 'done',
+      'small_size': 7000000,
+      'report': {'photos': 90, 'blurry': 1, 'used': 88, 'unmatched': 0, 'stray': 3, 'models': 2},
+    });
+    expect(j.smallSize, 7000000);
+    expect(j.report!.headline, 'Used 88 of 90 photos');
+    expect(JobStatus.fromJson({'id': 'a', 'status': 'done'}).report, isNull);
   });
 
   test('quality override for a coverage check; coverage numbers parse', () async {

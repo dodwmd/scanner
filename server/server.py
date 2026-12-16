@@ -10,6 +10,7 @@
   GET  /jobs                           -> list of jobs
   GET  /jobs/<id>                      -> {"status": queued|running|done|failed, "stage", "error", ...}
   GET  /jobs/<id>/model.glb            -> the textured mesh (once done)
+  GET  /jobs/<id>/model_small.glb      -> phone-friendly copy (small textures), 404 if none
   GET  /jobs/<id>/preview.png          -> preview render (if produced)
   GET  /jobs/<id>/log                  -> pipeline output (text)
   POST /jobs/<id>/retry[?restart=1]    -> re-queue a failed job: continues from the last finished
@@ -137,8 +138,15 @@ class Store:
                 coverage = json.loads((d / "work" / "coverage.json").read_text())
             except (OSError, ValueError):
                 coverage = None
+            try:  # what happened to the photos: used / blurry / stray fragments
+                report = json.loads((d / "work" / "report.json").read_text())
+            except (OSError, ValueError):
+                report = None
+            small = d / "work" / "model_small.glb"
             self.write(jid, status="done", finished=time.time(), stage="done", coverage=coverage,
-                       size=model.stat().st_size, has_preview=(d / "work" / "preview.png").exists())
+                       report=report, size=model.stat().st_size,
+                       small_size=small.stat().st_size if small.exists() else None,
+                       has_preview=(d / "work" / "preview.png").exists())
             shutil.rmtree(d / "work" / "mvs", ignore_errors=True)  # big intermediates
         else:
             self.write(jid, status="failed", finished=time.time(), error=self._error(d / "log.txt", p.returncode))
@@ -240,6 +248,10 @@ class Handler(BaseHTTPRequestHandler):
                     if job["status"] != "done":
                         return self._json(409, {"error": f"job is {job['status']}"})
                     return self._file(d / "work" / "model.glb", "model/gltf-binary")
+                if parts[2] == "model_small.glb":
+                    if job["status"] != "done" or not (d / "work" / "model_small.glb").exists():
+                        return self._json(404, {"error": "no small model"})
+                    return self._file(d / "work" / "model_small.glb", "model/gltf-binary")
                 if parts[2] == "preview.png":
                     return self._file(d / "work" / "preview.png", "image/png")
                 if parts[2] == "log":
