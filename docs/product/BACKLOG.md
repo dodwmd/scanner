@@ -82,8 +82,11 @@ All strings are inline English; move to ARB before translating.
 ### B-18 Tablet / foldable layout  P2 S
 Scan list is a single column; fine, but untested on large screens.
 
-### B-19 Large scans: memory and disk  P1 M
-Zip export and upload of 200+ photos on low-storage phones; show storage use per scan; warn when disk is low.
+### B-19 Large scans: memory and disk  P1 M  [done for disk; memory untested]
+- Capture measures free space (every 10 s): warns under 500 MB, stops Auto and refuses new photos under 150 MB with a plain message; a failed photo write no longer crashes and says earlier photos are safe.
+- Scan cards show the photo size; export/upload checks there is room for the temporary zip first and says how much is needed; upload zips are deleted after upload and stale ones are purged at start (they used to double disk use).
+- Verified on the emulator by filling its disk: low warning (334 MB), critical HUD message, upload blocked message, all at the real free-space numbers. Unit-tested parsing and thresholds (`storage_test.dart`).
+- Not done: memory use of the viewer/zip on 200+ photo scans (needs a real mid-range phone); `df` is how free space is read (works on the emulator; unverified on OEM builds, falls back to "no check").
 
 ### B-20 Retry and cancel UX for uploads  P1 S
 Cancel button for an in-progress upload; explicit "paused, will resume on Wi-Fi" state.

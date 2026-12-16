@@ -14,6 +14,7 @@ import '../theme.dart';
 import 'auto.dart';
 import 'coverage_check.dart';
 import 'orientation.dart';
+import '../storage.dart';
 import 'quality.dart';
 import 'session.dart';
 
@@ -157,9 +158,37 @@ class _CapturePageState extends State<CapturePage> {
     }
   }
 
+  DateTime _spaceChecked = DateTime.fromMillisecondsSinceEpoch(0);
+  bool _warnedLow = false;
+
+  /// False when storage is too full to save another photo safely. Measured at most every 10 s.
+  Future<bool> _spaceOk({bool force = false}) async {
+    final now = DateTime.now();
+    if (!force && now.difference(_spaceChecked).inSeconds < 10) return true;
+    _spaceChecked = now;
+    final free = await freeBytes(s.dir.path);
+    switch (spaceLevel(free)) {
+      case SpaceLevel.critical:
+        if (_auto) await _toggleAuto();
+        _lastBad = true;
+        _lastMsg = 'Phone storage is almost full (${formatBytes(free!)} left). Free some space to keep scanning.';
+        if (mounted) setState(() {});
+        return false;
+      case SpaceLevel.low:
+        if (!_warnedLow) {
+          _warnedLow = true;
+          _toast('Storage is getting low (${formatBytes(free!)} left). Free some space soon.');
+        }
+        return true;
+      case SpaceLevel.ok:
+        return true;
+    }
+  }
+
   Future<void> _shoot() async {
     final c = _cam;
     if (c == null || _busy || !c.value.isInitialized) return;
+    if (!await _spaceOk()) return;
     setState(() => _busy = true);
     try {
       final heading = _heading; // sample at the moment of capture
@@ -185,6 +214,10 @@ class _CapturePageState extends State<CapturePage> {
       _lastMsg = q.isBlurry ? 'Possibly blurry (${q.score.toStringAsFixed(0)}) – retake if you can' : null;
     } on CameraException catch (e) {
       _toast('Capture failed: ${e.description ?? e.code}');
+    } on FileSystemException {
+      // Out of space or storage trouble: earlier photos are already saved, so say so and stop.
+      if (_auto) await _toggleAuto();
+      _toast('Could not save the photo. Storage may be full. Your earlier photos are safe.');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -247,7 +280,7 @@ class _CapturePageState extends State<CapturePage> {
                   Expanded(
                     child: Stack(alignment: Alignment.center, children: [
                       Center(child: CameraPreview(cam)),
-                      Positioned(top: 12, child: _Hud(moving: moving, msg: _lastMsg, bad: _lastBad, heading: _heading, auto: _auto, check: _checkLine())),
+                      Positioned(top: 12, left: 16, right: 16, child: Center(child: _Hud(moving: moving, msg: _lastMsg, bad: _lastBad, heading: _heading, auto: _auto, check: _checkLine()))),
                       Positioned(right: 12, bottom: 12, child: _CoverageRing(coverage: _coverage, heading: _heading)),
                     ]),
                   ),

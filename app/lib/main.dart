@@ -16,6 +16,7 @@ import 'about_page.dart';
 import 'notify/notifier.dart';
 import 'notify/watcher.dart';
 import 'onboarding.dart';
+import 'storage.dart';
 import 'theme.dart';
 import 'viewer/model_page.dart';
 import 'viewer/sample.dart';
@@ -53,6 +54,7 @@ class _ScansPageState extends State<ScansPage> with WidgetsBindingObserver {
   CloudSettings _settings = const CloudSettings();
   final Map<String, JobStatus> _jobs = {}; // by job id
   final Map<String, double> _uploading = {}; // by session dir, 0..1
+  final Map<String, int> _sizes = {}; // photo bytes by session dir
   final Set<String> _unreachable = {}; // job ids whose last poll hit a network error
   Timer? _poll;
 
@@ -60,6 +62,7 @@ class _ScansPageState extends State<ScansPage> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    purgeExports(); // old upload/share zips are copies of the photos; do not keep them
     _init();
     _poll = Timer.periodic(const Duration(seconds: 5), (_) => _refreshJobs());
   }
@@ -102,6 +105,9 @@ class _ScansPageState extends State<ScansPage> with WidgetsBindingObserver {
 
   Future<void> _reload() async {
     final s = await CaptureSession.listAll(await sessionsRoot());
+    for (final x in s) {
+      _sizes[x.dir.path] = await sessionBytes(x);
+    }
     if (mounted) setState(() => _sessions = s);
     _refreshJobs();
   }
@@ -296,6 +302,17 @@ class _ScansPageState extends State<ScansPage> with WidgetsBindingObserver {
     );
   }
 
+  /// Building the upload makes a temporary copy of the photos; say so up front if there is no room for it.
+  Future<bool> _enoughSpaceToZip(CaptureSession s) async {
+    final free = await freeBytes(s.dir.path);
+    if (free == null) return true;
+    final need = exportNeedBytes(await sessionBytes(s));
+    if (free >= need) return true;
+    _snack('Not enough free space to prepare the upload: it needs about ${formatBytes(need)} and '
+        '${formatBytes(free)} is free. Delete something and try again. Your photos are safe.');
+    return false;
+  }
+
   Future<void> _upload(CaptureSession s) async {
     if (!_settings.configured) {
       await _editSettings();
@@ -306,6 +323,7 @@ class _ScansPageState extends State<ScansPage> with WidgetsBindingObserver {
     // A sleeping screen drops the connection mid-upload.
     await WakelockPlus.enable();
     try {
+      if (!await _enoughSpaceToZip(s)) return;
       final zip = await exportSessionZip(s);
       // If this scan has an unfinished upload on the server, continue it; the
       // client falls back to a fresh upload when that id is gone or finished.
@@ -320,6 +338,9 @@ class _ScansPageState extends State<ScansPage> with WidgetsBindingObserver {
           if (mounted) setState(() => _uploading[key] = p);
         },
       );
+      try {
+        await zip.delete(); // the copy is no longer needed once the server has it
+      } catch (_) {}
       _snack('Uploaded. The server is processing it.');
       final id = s.jobId;
       if (id != null) await _watchForReady(id);
@@ -365,6 +386,7 @@ class _ScansPageState extends State<ScansPage> with WidgetsBindingObserver {
 
   Future<void> _export(CaptureSession s) async {
     final messenger = ScaffoldMessenger.of(context);
+    if (!await _enoughSpaceToZip(s)) return;
     messenger.showSnackBar(const SnackBar(content: Text('Preparing zip…')));
     try {
       final f = await exportSessionZip(s);
@@ -464,7 +486,7 @@ class _ScansPageState extends State<ScansPage> with WidgetsBindingObserver {
                     style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700, letterSpacing: -0.2)),
                 const SizedBox(height: 4),
                 Text(
-                  '${s.photos.length} photos${blurry > 0 ? '  ·  $blurry soft' : ''}',
+                  '${s.photos.length} photos${(_sizes[s.dir.path] ?? 0) > 0 ? '  ·  ${formatBytes(_sizes[s.dir.path]!)}' : ''}${blurry > 0 ? '  ·  $blurry soft' : ''}',
                   style: Theme.of(context).textTheme.labelSmall,
                 ),
                 const SizedBox(height: 8),
