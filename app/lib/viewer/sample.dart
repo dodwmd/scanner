@@ -29,6 +29,7 @@ Future<void> openSampleModel(BuildContext context) async {
       builder: (_) => ModelPage(
         file: f,
         title: 'Sample room',
+        trueScale: true,
         note: 'A made-up sample, not a real scan. Drag to turn it, pinch to zoom. '
             'Your own scans open in this same viewer once the model is ready.',
       ),
