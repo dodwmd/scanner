@@ -12,7 +12,7 @@ val keyProps = Properties().apply {
 }
 
 android {
-    namespace = "app.scanner.scanner_app"
+    namespace = "app.meshwalk.android"
     compileSdk = 37 // permission_handler_android requires 37; flutter default is 36
     ndkVersion = flutter.ndkVersion
 
@@ -23,7 +23,7 @@ android {
 
     defaultConfig {
         // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
-        applicationId = "app.scanner.scanner_app"
+        applicationId = "app.meshwalk.android"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = flutter.minSdkVersion

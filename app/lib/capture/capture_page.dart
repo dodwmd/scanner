@@ -333,7 +333,7 @@ class _CameraAccessPrompt extends StatelessWidget {
             Semantics(
               header: true,
               child: Text(
-                blocked ? 'Camera access is turned off' : 'Scanner needs your camera',
+                blocked ? 'Camera access is turned off' : 'Meshwalk needs your camera',
                 textAlign: TextAlign.center,
                 style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w700),
               ),
@@ -341,7 +341,7 @@ class _CameraAccessPrompt extends StatelessWidget {
             const SizedBox(height: 12),
             Text(
               blocked
-                  ? 'Turn the camera on for Scanner in your phone settings, then come back. Nothing else is needed.'
+                  ? 'Turn the camera on for Meshwalk in your phone settings, then come back. Nothing else is needed.'
                   : 'It takes the photos your 3D model is built from. Photos stay on this phone until you upload them.',
               textAlign: TextAlign.center,
               style: const TextStyle(color: Palette.muted, height: 1.45, fontSize: 16),

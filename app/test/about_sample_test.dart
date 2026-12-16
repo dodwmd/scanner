@@ -30,7 +30,7 @@ void main() {
 
   testWidgets('About shows version, privacy text and the intro shortcut', (t) async {
     PackageInfo.setMockInitialValues(
-      appName: 'Scanner', packageName: 'x', version: '9.9.9', buildNumber: '99',
+      appName: 'Meshwalk', packageName: 'x', version: '9.9.9', buildNumber: '99',
       buildSignature: '',
     );
     var intro = 0;

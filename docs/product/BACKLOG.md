@@ -7,7 +7,7 @@ Size: S under half a day, M a day or two, L more. Status is updated as items shi
 ## Shipped in this batch
 
 ### B-01 Own app icon (adaptive + themed)  P0 S  [done]
-As a user I recognise Scanner on my home screen. The app still uses the Flutter default icon.
+As a user I recognise Meshwalk on my home screen. The app still uses the Flutter default icon.
 - Adaptive icon (foreground/background) + monochrome layer for Android 13+ themed icons, legacy PNGs, 512 px store icon.
 - Verified visually on the emulator launcher.
 

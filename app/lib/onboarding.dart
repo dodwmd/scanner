@@ -30,20 +30,20 @@ const onboardingSteps = <_Step>[
   _Step(
     Icons.view_in_ar,
     'Turn a room into a 3D model',
-    'Take photos while you walk around a space or an object. Scanner builds a textured 3D model you can '
+    'Take photos while you walk around a space or an object. Meshwalk builds a textured 3D model you can '
         'spin, zoom and share.',
   ),
   _Step(
     Icons.auto_mode,
     'Let Auto take the photos',
-    'Tap Auto, then turn slowly or walk around. Scanner shoots when the phone is steady. '
+    'Tap Auto, then turn slowly or walk around. Meshwalk shoots when the phone is steady. '
         'The ring shows the directions you have covered; the grid button checks for gaps before you leave.',
   ),
   _Step(
     Icons.lock_outline,
     'Your photos stay yours',
     'Scans are stored on this phone. Photos are only sent when you tap upload, to the server you choose. '
-        'Scanner needs the camera and nothing else: no location, no contacts, no account.',
+        'Meshwalk needs the camera and nothing else: no location, no contacts, no account.',
   ),
 ];
 

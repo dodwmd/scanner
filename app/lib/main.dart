@@ -25,7 +25,7 @@ class ScannerApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => MaterialApp(
-    title: 'Scanner',
+    title: 'Meshwalk',
     theme: buildTheme(),
     home: const ScansPage(),
   );
@@ -489,7 +489,7 @@ class _ScansPageState extends State<ScansPage> with WidgetsBindingObserver {
         title: const Row(mainAxisSize: MainAxisSize.min, children: [
           MeshMark(size: 28),
           SizedBox(width: 10),
-          Text('Scanner'),
+          Text('Meshwalk'),
         ]),
         actions: [
           IconButton(

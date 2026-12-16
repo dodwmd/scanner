@@ -1,6 +1,6 @@
-# scanner
+# Meshwalk
 
-Android app that photographs a space and turns the photos into a 3D model.
+Android app (formerly "Scanner"; the repo and Dart package keep the old name) that photographs a space and turns the photos into a 3D model.
 
     pipeline/   photos (or app-exported zip) -> textured GLB (COLMAP + OpenMVS in a container)
     server/     upload + job server (stdlib Python): zip in, GLB out, runs the pipeline

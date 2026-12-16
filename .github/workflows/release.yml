@@ -73,7 +73,7 @@ jobs:
       - name: Collect artifacts
         run: |
           mkdir -p ../dist
-          name="scanner-${GITHUB_REF_NAME//\//-}"
+          name="meshwalk-${GITHUB_REF_NAME//\//-}"
           for f in build/app/outputs/flutter-apk/app-*-release.apk; do
             abi=$(basename "$f" -release.apk); abi=${abi#app-}
             cp "$f" "../dist/${name}-${abi}.apk"
@@ -84,7 +84,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: scanner-release
+          name: meshwalk-release
           path: dist/*
 
       - name: Publish GitHub release

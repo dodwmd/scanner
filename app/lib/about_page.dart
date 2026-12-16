@@ -21,7 +21,7 @@ class AboutPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(title: const Text('About Scanner')),
+        appBar: AppBar(title: const Text('About Meshwalk')),
         body: ListView(
           padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
           children: [
@@ -29,7 +29,7 @@ class AboutPage extends StatelessWidget {
               MeshMark(size: 56),
               SizedBox(width: 16),
               Expanded(
-                child: Text('Scanner', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700)),
+                child: Text('Meshwalk', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700)),
               ),
             ]),
             const SizedBox(height: 6),
@@ -63,7 +63,7 @@ class AboutPage extends StatelessWidget {
               contentPadding: EdgeInsets.zero,
               leading: const Icon(Icons.description_outlined),
               title: const Text('Open-source licences'),
-              onTap: () => showLicensePage(context: context, applicationName: 'Scanner'),
+              onTap: () => showLicensePage(context: context, applicationName: 'Meshwalk'),
             ),
           ],
         ),

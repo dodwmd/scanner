@@ -1,4 +1,4 @@
-package app.scanner.scanner_app
+package app.meshwalk.android
 
 import io.flutter.embedding.android.FlutterActivity
 
