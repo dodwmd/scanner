@@ -45,24 +45,33 @@ class ScansPage extends StatefulWidget {
   State<ScansPage> createState() => _ScansPageState();
 }
 
-class _ScansPageState extends State<ScansPage> {
+class _ScansPageState extends State<ScansPage> with WidgetsBindingObserver {
   List<CaptureSession>? _sessions;
   CloudSettings _settings = const CloudSettings();
   final Map<String, JobStatus> _jobs = {}; // by job id
   final Map<String, double> _uploading = {}; // by session dir, 0..1
+  final Set<String> _unreachable = {}; // job ids whose last poll hit a network error
   Timer? _poll;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _init();
     _poll = Timer.periodic(const Duration(seconds: 5), (_) => _refreshJobs());
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _poll?.cancel();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Back from power save or the background: check the server straight away.
+    if (state == AppLifecycleState.resumed) _refreshJobs();
   }
 
   Future<void> _init() async {
@@ -88,19 +97,28 @@ class _ScansPageState extends State<ScansPage> {
         final id = s.jobId;
         if (id == null) continue;
         final known = _jobs[id];
-        if (known != null && !known.isActive) continue;
+        if (known != null && !known.isActive && !_unreachable.contains(id)) {
+          continue;
+        }
         try {
           final st = await client.status(id);
-          if (mounted) setState(() => _jobs[id] = st);
-        } on CloudException catch (e) {
           if (mounted) {
-            setState(
-              () => _jobs[id] = JobStatus(
-                id: id,
-                status: 'failed',
-                error: e.message,
-              ),
-            );
+            setState(() {
+              _unreachable.remove(id);
+              _jobs[id] = st;
+            });
+          }
+        } on CloudException catch (e) {
+          if (!mounted) continue;
+          if (e.retryable) {
+            // Network trouble (power save, Wi-Fi roaming): keep what we knew
+            // and try again on the next poll.
+            setState(() => _unreachable.add(id));
+          } else {
+            setState(() {
+              _unreachable.remove(id);
+              _jobs[id] = JobStatus(id: id, status: 'failed', error: e.message);
+            });
           }
         }
       }
@@ -347,6 +365,8 @@ class _ScansPageState extends State<ScansPage> {
                       photos,
                       if (up != null)
                         'Uploading ${(up * 100).round()}%'
+                      else if (s.jobId != null && _unreachable.contains(s.jobId))
+                        'Can\'t reach the server; retrying…${job == null ? '' : '\nLast known: ${job.label}'}'
                       else if (job != null)
                         job.label
                       else if (s.jobId != null)
