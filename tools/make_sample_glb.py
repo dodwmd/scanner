@@ -44,7 +44,7 @@ FACES = [  # normal, 4 corner picks (0 = min, 1 = max per axis)
 ]
 
 
-def build():
+def build(extra=()):
     blob = bytearray()
     views, accessors, prims, materials = [], [], [], []
 
@@ -55,7 +55,7 @@ def build():
         blob.extend(data)
         return len(views) - 1
 
-    for name, lo, hi, rgb in BOXES:
+    for name, lo, hi, rgb in list(BOXES) + list(extra):
         pos, nor, idx = [], [], []
         for n, corners in FACES:
             base = len(pos) // 3
@@ -106,6 +106,12 @@ def build():
         + struct.pack("<II", len(blob), 0x004E4942) + bytes(blob)
     )
 
+
+# Pink patches, as the coverage check would paint holes (used only by tools/demo_pipeline.py).
+GAPS = [
+    ("gap_wall", (-1.95, 0.3, -1.59), (-1.0, 1.4, -1.57), (255, 20, 147)),
+    ("gap_floor", (0.9, 0.001, 0.8), (1.6, 0.012, 1.5), (255, 20, 147)),
+]
 
 if __name__ == "__main__":
     data = build()

@@ -70,7 +70,7 @@ After a coverage check the viewer says how bad it is (looks complete / a few gap
 
 ### B-15 Account + purchase flow  P2 L  (deferred: no monetisation yet)
 
-### B-16 Store listing assets  P0 M  (Needs user: brand name)
+### B-16 Store listing assets  P0 M  [drafted: see STORE_LISTING.md]
 Feature graphic, 2 to 8 phone screenshots, short and full description, privacy URL, content rating, Data safety.
 
 ### B-17 Localisation and left-to-right assumptions  P2 M
