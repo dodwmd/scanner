@@ -89,6 +89,19 @@ class Store:
             if j["status"] == "queued":
                 self.q.put(j["id"])
 
+    def history(self):
+        try:
+            return json.loads((self.data / "timings.json").read_text())
+        except (OSError, ValueError):
+            return []
+
+    def record_history(self, entry):
+        with self.lock:
+            h = (self.history() + [entry])[-50:]
+            tmp = self.data / "timings.json.tmp"
+            tmp.write_text(json.dumps(h))
+            tmp.replace(self.data / "timings.json")
+
     def prune(self, days, now=None):
         """Delete finished (done/failed) jobs older than [days] days. Returns how many were removed.
         Running, queued and unfinished uploads are never touched."""
@@ -152,14 +165,24 @@ class Store:
         if not job:
             return
         d = self.dir(jid)
-        self.write(jid, status="running", started=time.time(), error=None)
+        photos = count_images(d / "scan.zip")
+        self.write(jid, status="running", started=time.time(), error=None, photos=photos, eta=None)
         cmd = [sys.executable, str(self.pipeline), str(d / "scan.zip"), str(d / "work"),
                "--quality", job["quality"], "--preview"]
         with open(d / "log.txt", "ab") as log:
             p = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT)
+            stages, cur, cur_start = [], None, time.time()
             while p.poll() is None:
-                self.write(jid, stage=self._stage(d / "log.txt"))
+                st = self._stage(d / "log.txt")
+                if st != cur:
+                    if cur:
+                        stages.append([cur, round(time.time() - cur_start, 1)])
+                    cur, cur_start = st, time.time()
+                eta = estimate_remaining(self.history(), job["quality"], photos, cur, time.time() - cur_start)
+                self.write(jid, stage=st, eta=eta)
                 time.sleep(2)
+            if cur:
+                stages.append([cur, round(time.time() - cur_start, 1)])
         model = d / "work" / "model.glb"
         if p.returncode == 0 and model.exists():
             try:  # written by the "check" quality: how much of the mesh the photos cover
@@ -172,14 +195,17 @@ class Store:
                 report = None
             small = d / "work" / "model_small.glb"
             obj = d / "work" / "model_obj.zip"
-            self.write(jid, status="done", finished=time.time(), stage="done", coverage=coverage,
+            if photos and stages and "=== retry" not in (d / "log.txt").read_text(errors="replace"):
+                self.record_history({"quality": job["quality"], "photos": photos, "stages": stages})
+            self.write(jid, status="done", eta=None, finished=time.time(), stage="done", coverage=coverage,
                        report=report, size=model.stat().st_size,
                        small_size=small.stat().st_size if small.exists() else None,
                        obj_size=obj.stat().st_size if obj.exists() else None,
                        has_preview=(d / "work" / "preview.png").exists())
             shutil.rmtree(d / "work" / "mvs", ignore_errors=True)  # big intermediates
         else:
-            self.write(jid, status="failed", finished=time.time(), error=self._error(d / "log.txt", p.returncode))
+            self.write(jid, status="failed", finished=time.time(), eta=None,
+                       error=self._error(d / "log.txt", p.returncode))
 
     @staticmethod
     def _tail(path, n=4096):
@@ -202,6 +228,37 @@ class Store:
             if line.strip():
                 return f"exit {code}: {line.strip()[:500]}"
         return f"exit {code}"
+
+
+def count_images(path: Path):
+    try:
+        with zipfile.ZipFile(path) as z:
+            return sum(1 for n in z.namelist() if n.lower().endswith((".jpg", ".jpeg", ".png")))
+    except (zipfile.BadZipFile, OSError):
+        return None
+
+
+def estimate_remaining(history, quality, photos, stage, stage_elapsed):
+    """Seconds left in a running job, from earlier finished jobs of the same quality, or None.
+
+    history: [{"quality", "photos", "stages": [[name, seconds], ...]}] oldest first. Stage time is taken as
+    proportional to the number of photos (median seconds per photo over the history). Needs at least
+    one earlier job that went through the current stage."""
+    rows = [h for h in history if h.get("quality") == quality and h.get("photos")][-15:]
+    if not rows or not photos or not stage:
+        return None
+    per = {}  # stage -> [seconds per photo]
+    for h in rows:
+        for name, secs in h["stages"]:
+            per.setdefault(name, []).append(secs / h["photos"])
+    if stage not in per:
+        return None
+    rate = {k: sorted(v)[len(v) // 2] * photos for k, v in per.items()}
+    order = [name for name, _ in rows[-1]["stages"]]
+    left = max(0.0, rate[stage] - stage_elapsed)
+    if stage in order:
+        left += sum(rate.get(n, 0.0) for n in order[order.index(stage) + 1:])
+    return int(left)
 
 
 def check_zip(path: Path):

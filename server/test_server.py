@@ -254,7 +254,45 @@ class Retry(Base):
         self.assertEqual(self.req(f"/jobs/{jid}/retry", "POST")[0], 409)  # no scan.zip left
 
 
+class Eta(unittest.TestCase):
+    H = [{"quality": "low", "photos": 10, "stages": [["colmap mapper", 20], ["DensifyPointCloud", 100], ["TextureMesh", 40]]},
+         {"quality": "low", "photos": 20, "stages": [["colmap mapper", 44], ["DensifyPointCloud", 190], ["TextureMesh", 90]]},
+         {"quality": "high", "photos": 10, "stages": [["colmap mapper", 500]]}]
+
+    def test_scales_with_photos_and_sums_later_stages(self):
+        # per photo (upper median of two runs): mapper 2.2, densify 10, texture 4.5; 40 photos, 30 s into mapper
+        left = server.estimate_remaining(self.H, "low", 40, "colmap mapper", 30)
+        self.assertEqual(left, int(2.2 * 40 - 30 + 10 * 40 + 4.5 * 40))
+
+    def test_never_negative_and_uses_only_the_same_quality(self):
+        self.assertEqual(server.estimate_remaining(self.H, "low", 10, "TextureMesh", 9999), 0)
+        self.assertEqual(server.estimate_remaining(self.H, "high", 10, "colmap mapper", 100), 400)
+
+    def test_no_data_means_no_estimate(self):
+        self.assertIsNone(server.estimate_remaining([], "low", 10, "colmap mapper", 0))
+        self.assertIsNone(server.estimate_remaining(self.H, "medium", 10, "colmap mapper", 0))
+        self.assertIsNone(server.estimate_remaining(self.H, "low", 10, "some new stage", 0))
+        self.assertIsNone(server.estimate_remaining(self.H, "low", None, "colmap mapper", 0))
+        self.assertIsNone(server.estimate_remaining(self.H, "low", 10, None, 0))
+
+
 class Operations(Base):
+    def test_history_is_kept_and_capped(self):
+        store = self.srv.RequestHandlerClass.store
+        for i in range(60):
+            store.record_history({"quality": "low", "photos": i + 1, "stages": [["x", 1]]})
+        h = store.history()
+        self.assertEqual(len(h), 50)
+        self.assertEqual(h[-1]["photos"], 60)
+        self.assertEqual(store.list(), [])  # timings.json is not mistaken for a job
+
+    def test_finished_job_feeds_history(self):
+        _, b = self.req("/jobs?quality=low", "POST", make_zip())
+        self.wait(json.loads(b)["id"], {"done"})
+        j = json.loads(self.req("/jobs")[1])[0]
+        self.assertEqual(j["photos"], 1)
+        self.assertIsNone(j["eta"])
+
     def test_status_needs_no_token_when_open_and_reports_counts(self):
         code, b = self.req("/status")
         self.assertEqual(code, 200)

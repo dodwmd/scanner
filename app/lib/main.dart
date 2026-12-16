@@ -613,7 +613,9 @@ class _ScansPageState extends State<ScansPage> with WidgetsBindingObserver {
                     ),
                   ),
                   const SizedBox(height: 4),
-                  Text(stageInfo(job.stage)?.text ?? '', style: Theme.of(context).textTheme.labelSmall),
+                  Text(
+                    [stageInfo(job.stage)?.text ?? '', if (job.eta != null) formatEta(job.eta!)].where((t) => t.isNotEmpty).join(' · '),
+                    style: Theme.of(context).textTheme.labelSmall),
                 ],
                 if (job?.status == 'failed') ...[
                   const SizedBox(height: 6),

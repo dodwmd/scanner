@@ -103,6 +103,9 @@ Server: authed `/status` (api version, queue, free disk, upload limit, retention
 ### B-31 Fewer holes in finished models  P1 S  [done, measured on one scan]
 Low/medium/high builds now pass `--close-holes 150` to ReconstructMesh (default was 30); the coverage check keeps 30 so real holes still show as gaps. Measured on the real 128-photo `out/south-low` dense cloud (same input, only the option changed): open border edges 5140 -> 3503 (-32%), surface area +6%, build time unchanged. 500 was tried and rejected (border -52% but +37% surface, i.e. large invented patches). `--free-space-support 1` gave fewer fragments (296 -> 233) but less hole closing; not adopted. Not done: judged only by border/area counts on one outdoor-ish scan, not by looking at textured renders of indoor scenes; blank-wall patchiness is a photo-overlap problem the coaching tries to prevent, not something meshing fixes.
 
+### B-32 Time-remaining estimate  P1 S  [done; needs real builds to have data]
+The server times every stage of each finished build (not retried ones) in `timings.json` (last 50) and, while a job runs, estimates seconds left: median seconds-per-photo of the same quality for the current and later stages, scaled by this scan's photo count; the card shows "Working out where each photo was taken · about 4 min left". With no history for that quality/stage it shows nothing extra (steps only), so a new server never invents a number. Unit-tested (scaling, same-quality only, never negative, no-data cases). Not verified: accuracy on real builds (no history exists yet; the first build of each quality has no estimate).
+
 ### B-15 Account + purchase flow  P2 L  (deferred: no monetisation yet)
 
 ### B-16 Store listing assets  P0 M  [drafted: see STORE_LISTING.md]

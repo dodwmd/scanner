@@ -47,4 +47,14 @@ void main() {
       expect(friendlyError(null).fix, isNotEmpty);
     });
   });
+
+  test('time left is rounded and honest', () {
+    expect(formatEta(10), 'less than a minute left');
+    expect(formatEta(60), 'about 1 min left');
+    expect(formatEta(250), 'about 4 min left');
+    expect(formatEta(3600), 'about 1 h left');
+    expect(formatEta(4800), 'about 1 h 20 min left');
+    expect(JobStatus.fromJson({'id': 'a', 'status': 'running', 'eta': 300}).eta, 300);
+    expect(JobStatus.fromJson({'id': 'a', 'status': 'running'}).eta, isNull);
+  });
 }

@@ -54,6 +54,7 @@ class JobStatus {
     this.smallSize,
     this.objSize,
     this.report,
+    this.eta,
   });
 
   final String id;
@@ -67,6 +68,9 @@ class JobStatus {
 
   /// Bytes of the OBJ + textures package for desktop tools, when the server made one.
   final int? objSize;
+
+  /// Server's estimate of seconds left while running (from earlier builds), null when it has no data yet.
+  final int? eta;
 
   /// Which photos were used (null on older servers and coverage checks).
   final ScanReport? report;
@@ -92,6 +96,7 @@ class JobStatus {
     coverage: j['coverage'] as Map<String, dynamic>?,
     smallSize: (j['small_size'] as num?)?.toInt(),
     objSize: (j['obj_size'] as num?)?.toInt(),
+    eta: (j['eta'] as num?)?.toInt(),
     report: ScanReport.fromJson(j['report']),
     created: j['created'] is num
         ? DateTime.fromMillisecondsSinceEpoch(((j['created'] as num) * 1000).round())

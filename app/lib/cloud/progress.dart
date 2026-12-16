@@ -84,3 +84,13 @@ FriendlyError friendlyError(String? raw) {
   }
   return const FriendlyError('Something went wrong on the server.', 'Try again. If it keeps failing, check the server log.');
 }
+
+/// "about 4 min left". Rounded on purpose: this is an estimate from earlier builds, not a promise.
+String formatEta(int seconds) {
+  if (seconds < 45) return 'less than a minute left';
+  if (seconds < 90) return 'about 1 min left';
+  final min = (seconds / 60).round();
+  if (min < 60) return 'about $min min left';
+  final h = min ~/ 60, m = min % 60;
+  return m < 5 ? 'about $h h left' : 'about $h h ${(m / 5).round() * 5 % 60} min left';
+}
