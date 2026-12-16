@@ -153,12 +153,35 @@ class _CapturePageState extends State<CapturePage> {
       _autoTimer?.cancel();
       _autoTimer = null;
       await WakelockPlus.disable();
+      await _unlockOrientation();
     } else {
       _shutter.reset();
+      await _lockOrientation();
       await WakelockPlus.enable(); // a sleeping screen would stop the capture
       _autoTimer = Timer.periodic(const Duration(milliseconds: 150), (_) => _autoTick());
     }
     if (mounted) setState(() {});
+  }
+
+  /// Auto mode keeps whatever way up the phone is held when it starts. Turning the phone
+  /// mid-scan would otherwise flip the screen and save sideways photos mixed in with upright ones.
+  Future<void> _lockOrientation() async {
+    final cam = _cam;
+    if (cam == null) return;
+    final o = cam.value.deviceOrientation;
+    try {
+      await cam.lockCaptureOrientation(o);
+      await SystemChrome.setPreferredOrientations([o]);
+    } catch (_) {
+      // Not fatal: the scan still works, it just follows the phone.
+    }
+  }
+
+  Future<void> _unlockOrientation() async {
+    try {
+      await _cam?.unlockCaptureOrientation();
+    } catch (_) {}
+    await SystemChrome.setPreferredOrientations(const []);
   }
 
   void _autoTick() {
@@ -253,6 +276,7 @@ class _CapturePageState extends State<CapturePage> {
   void dispose() {
     _autoTimer?.cancel();
     WakelockPlus.disable();
+    SystemChrome.setPreferredOrientations(const []);
     for (final sub in _subs) {
       sub.cancel();
     }
