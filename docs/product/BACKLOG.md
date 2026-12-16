@@ -63,8 +63,10 @@ Replace the synthetic sample with a real, redistributable scan (own room) once a
 ### B-13 Notification when a model is ready  P1 M
 Today the user must open the app. Needs FCM or a polling foreground service; FCM adds an SDK and a Data safety item.
 
-### B-14 Guided "fill the gaps" re-scan  P1 M
-After a coverage check, point the compass ring at the pink areas (needs gap direction from the server).
+### B-14 Guided "fill the gaps" re-scan  P1 M  [slice done]
+After a coverage check the viewer says how bad it is (looks complete / a few gaps / big gaps), what to do, and which compass directions have no photos at all; the capture screen keeps a "Last check: 8% gaps, 3 new photos since" line.
+- Done and verified on the emulator against a stub server; logic unit-tested (`guidance_test.dart`).
+- Not done: pointing at the pink areas themselves. That needs the pipeline to map gap locations to compass bearings (camera poses plus the per-photo headings). Not started; cannot be validated without real reconstructions.
 
 ### B-15 Account + purchase flow  P2 L  (deferred: no monetisation yet)
 

@@ -51,9 +51,31 @@ class PhotoMeta {
       );
 }
 
+/// Result of the last coverage check, so the capture screen can say how far along the scan is.
+class CoverageCheck {
+  CoverageCheck({required this.time, required this.photos, this.gapPct, this.weakPct});
+  final DateTime time;
+  final int photos; // how many photos the scan had when it was checked
+  final double? gapPct, weakPct;
+
+  Map<String, dynamic> toJson() => {
+        'time': time.toUtc().toIso8601String(),
+        'photos': photos,
+        'gap_pct': gapPct,
+        'weak_pct': weakPct,
+      };
+
+  factory CoverageCheck.fromJson(Map<String, dynamic> j) => CoverageCheck(
+        time: DateTime.parse(j['time'] as String),
+        photos: j['photos'] as int,
+        gapPct: (j['gap_pct'] as num?)?.toDouble(),
+        weakPct: (j['weak_pct'] as num?)?.toDouble(),
+      );
+}
+
 /// One scan = one directory: images/ plus session.json.
 class CaptureSession {
-  CaptureSession({required this.dir, required this.name, DateTime? created, List<PhotoMeta>? photos, this.jobId})
+  CaptureSession({required this.dir, required this.name, DateTime? created, List<PhotoMeta>? photos, this.jobId, this.lastCheck})
       : created = created ?? DateTime.now(),
         photos = photos ?? [];
 
@@ -62,6 +84,7 @@ class CaptureSession {
   final DateTime created;
   final List<PhotoMeta> photos;
   String? jobId; // reconstruction job on the server, once uploaded
+  CoverageCheck? lastCheck;
 
   Directory get imagesDir => Directory('${dir.path}/images');
   File get _jsonFile => File('${dir.path}/session.json');
@@ -89,6 +112,7 @@ class CaptureSession {
         'name': name,
         'created': created.toUtc().toIso8601String(),
         if (jobId != null) 'job_id': jobId,
+        if (lastCheck != null) 'coverage_check': lastCheck!.toJson(),
         'photos': photos.map((p) => p.toJson()).toList(),
       }),
       flush: true,
@@ -109,6 +133,9 @@ class CaptureSession {
           name: j['name'] as String,
           created: DateTime.parse(j['created'] as String),
           jobId: j['job_id'] as String?,
+          lastCheck: j['coverage_check'] == null
+              ? null
+              : CoverageCheck.fromJson(j['coverage_check'] as Map<String, dynamic>),
           photos: (j['photos'] as List).map((e) => PhotoMeta.fromJson(e as Map<String, dynamic>)).toList(),
         );
       }

@@ -131,7 +131,8 @@ class _CapturePageState extends State<CapturePage> {
   Future<void> _checkCoverage() async {
     if (_auto) await _toggleAuto(); // photos shouldn't change under the upload
     if (!mounted) return;
-    await runCoverageCheck(context, s, widget.settings);
+    await runCoverageCheck(context, s, widget.settings, heading: _coverage);
+    if (mounted) setState(() {});
   }
 
   Future<void> _toggleAuto() async {
@@ -189,6 +190,15 @@ class _CapturePageState extends State<CapturePage> {
     }
   }
 
+  /// One line about the last coverage check, e.g. "Last check: 8% gaps, 5 photos since".
+  String? _checkLine() {
+    final c = s.lastCheck;
+    if (c == null || c.gapPct == null) return null;
+    final since = s.photos.length - c.photos;
+    return 'Last check: ${c.gapPct!.round()}% gaps'
+        '${since > 0 ? ', $since new photo${since == 1 ? '' : 's'} since' : ''}';
+  }
+
   void _toast(String m) => ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(m)));
 
   @override
@@ -237,7 +247,7 @@ class _CapturePageState extends State<CapturePage> {
                   Expanded(
                     child: Stack(alignment: Alignment.center, children: [
                       Center(child: CameraPreview(cam)),
-                      Positioned(top: 12, child: _Hud(moving: moving, msg: _lastMsg, bad: _lastBad, heading: _heading, auto: _auto)),
+                      Positioned(top: 12, child: _Hud(moving: moving, msg: _lastMsg, bad: _lastBad, heading: _heading, auto: _auto, check: _checkLine())),
                       Positioned(right: 12, bottom: 12, child: _CoverageRing(coverage: _coverage, heading: _heading)),
                     ]),
                   ),
@@ -388,9 +398,10 @@ class _CameraProblem extends StatelessWidget {
 }
 
 class _Hud extends StatelessWidget {
-  const _Hud({required this.moving, required this.msg, required this.bad, required this.heading, required this.auto});
+  const _Hud({required this.moving, required this.msg, required this.bad, required this.heading, required this.auto, this.check});
   final bool moving, bad, auto;
   final String? msg;
+  final String? check;
   final double? heading;
 
   @override
@@ -400,6 +411,7 @@ class _Hud extends StatelessWidget {
       if (moving) 'Hold steady',
       ?msg,
       if (heading == null) 'No compass yet, coverage ring is off',
+      ?check,
     ];
     if (lines.isEmpty) return const SizedBox.shrink();
     final hot = bad || moving;

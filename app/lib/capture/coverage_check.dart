@@ -7,6 +7,8 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 import '../cloud/client.dart';
 import '../viewer/model_page.dart';
 import 'export.dart';
+import 'guidance.dart';
+import 'orientation.dart';
 import 'session.dart';
 
 /// Uploads the photos so far for a fast, coarse reconstruction in which areas the
@@ -14,8 +16,9 @@ import 'session.dart';
 Future<void> runCoverageCheck(
   BuildContext context,
   CaptureSession s,
-  CloudSettings settings,
-) async {
+  CloudSettings settings, {
+  HeadingCoverage? heading,
+}) async {
   if (!settings.configured) {
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(content: Text('Set the server on the scan list first.')),
@@ -94,6 +97,13 @@ Future<void> runCoverageCheck(
       await client.downloadModel(jobId, file);
       if (nav.mounted) nav.pop(); // the progress dialog
       cancelled = true; // already closed
+      s.lastCheck = CoverageCheck(
+        time: DateTime.now(),
+        photos: s.photos.length,
+        gapPct: (done.coverage?['gap_pct'] as num?)?.toDouble(),
+        weakPct: (done.coverage?['weak_pct'] as num?)?.toDouble(),
+      );
+      await s.save();
       if (!context.mounted) return;
       await nav.push(
         MaterialPageRoute(
@@ -101,6 +111,7 @@ Future<void> runCoverageCheck(
             file: file,
             title: 'Coverage check',
             coverage: done!.coverage,
+            advice: adviceFor(done.coverage, heading ?? HeadingCoverage()),
           ),
         ),
       );

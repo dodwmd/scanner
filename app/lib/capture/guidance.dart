@@ -1,0 +1,69 @@
+import 'orientation.dart';
+
+/// What to tell the user after a coverage check: how bad, and where to go next.
+class CoverageAdvice {
+  const CoverageAdvice(this.headline, this.detail, {this.done = false});
+  final String headline;
+  final String detail;
+
+  /// True when the model looks complete enough to build.
+  final bool done;
+}
+
+const _winds = [
+  'north', 'north-east', 'east', 'south-east', 'south', 'south-west', 'west', 'north-west',
+];
+
+/// The compass directions in which no photo at all has been taken, e.g.
+/// ['south', 'south-west']. A direction counts only when its whole 45 degree
+/// sector is empty, so a single photo near the edge does not hide a real hole.
+List<String> emptyDirections(HeadingCoverage c) {
+  final per = c.bins / 8; // bins per compass point
+  final out = <String>[];
+  for (var w = 0; w < 8; w++) {
+    final centre = w * per;
+    var empty = true;
+    for (var k = 0; k < per.round(); k++) {
+      final bin = ((centre - per / 2 + 0.5 + k).floor() % c.bins + c.bins) % c.bins;
+      if (c.count(bin) > 0) empty = false;
+    }
+    if (empty) out.add(_winds[w]);
+  }
+  return out;
+}
+
+String _list(List<String> xs) =>
+    xs.length <= 1 ? xs.join() : '${xs.sublist(0, xs.length - 1).join(', ')} and ${xs.last}';
+
+/// [coverage] is the server's {good_pct, weak_pct, gap_pct}; [heading] the capture's compass coverage.
+CoverageAdvice adviceFor(Map<String, dynamic>? coverage, HeadingCoverage heading) {
+  final gap = (coverage?['gap_pct'] as num?)?.toDouble();
+  final weak = (coverage?['weak_pct'] as num?)?.toDouble() ?? 0;
+  final missing = emptyDirections(heading);
+  final where = missing.isEmpty ? '' : ' You have no photos facing ${_list(missing)}.';
+  if (gap == null) {
+    return CoverageAdvice(
+      'Coverage check done',
+      'Look for pink areas. Take photos of them from two or three different spots, then check again.$where',
+    );
+  }
+  if (gap < 5 && weak < 15) {
+    return const CoverageAdvice(
+      'Looks complete',
+      'Very few gaps. Go ahead and upload for the full-quality model.',
+      done: true,
+    );
+  }
+  if (gap < 15) {
+    return CoverageAdvice(
+      'A few gaps',
+      'Walk to the pink areas and take 3 to 5 photos of each from different spots, '
+          'moving sideways between shots.$where',
+    );
+  }
+  return CoverageAdvice(
+    'Big gaps',
+    'Large parts are not covered. Walk a slower, wider loop so every surface is seen from at least two '
+        'places, then check again.$where',
+  );
+}

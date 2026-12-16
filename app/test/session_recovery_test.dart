@@ -55,4 +55,13 @@ void main() {
     expect(all.map((s) => s.photos.length).toSet(), {1, 2});
     expect(b.dir.path, isNotEmpty);
   });
+
+  test('last coverage check is saved and loaded', () async {
+    final s = await scanWithPhotos(2);
+    s.lastCheck = CoverageCheck(time: DateTime.utc(2026, 1, 2), photos: 2, gapPct: 8, weakPct: 11);
+    await s.save();
+    final back = (await CaptureSession.load(s.dir))!;
+    expect(back.lastCheck!.photos, 2);
+    expect(back.lastCheck!.gapPct, 8);
+  });
 }

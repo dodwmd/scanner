@@ -4,18 +4,22 @@ import 'package:material_ui/material_ui.dart';
 import 'package:model_viewer_plus/model_viewer_plus.dart';
 import 'package:share_plus/share_plus.dart';
 
+import '../capture/guidance.dart';
 import '../theme.dart';
 
 /// Orbit/zoom viewer for a reconstructed GLB. Uses model-viewer (bundled JS, served
 /// from a local HTTP server inside the app), so it works offline once downloaded.
 class ModelPage extends StatelessWidget {
-  const ModelPage({super.key, required this.file, required this.title, this.coverage, this.note});
+  const ModelPage({super.key, required this.file, required this.title, this.coverage, this.advice, this.note});
 
   final File file;
   final String title;
 
   /// Set for a coverage check: {good_pct, weak_pct, gap_pct}. Shows a legend.
   final Map<String, dynamic>? coverage;
+
+  /// What to do next, shown under the numbers of a coverage check.
+  final CoverageAdvice? advice;
 
   /// Optional line shown over the model (used to say the sample is not a real scan).
   final String? note;
@@ -40,12 +44,13 @@ class ModelPage extends StatelessWidget {
               src: Uri.file(file.path).toString(),
               alt: title,
               cameraControls: true,
+              cameraOrbit: '-30deg 68deg 85%',
               autoRotate: false,
               backgroundColor: Palette.bg,
               interactionPrompt: InteractionPrompt.none,
             ),
             if (coverage != null)
-              Positioned(left: 12, right: 12, bottom: 12, child: _Legend(coverage!)),
+              Positioned(left: 12, right: 12, bottom: 12, child: _Legend(coverage!, advice)),
             if (note != null)
               Positioned(
                 left: 12,
@@ -67,8 +72,9 @@ class ModelPage extends StatelessWidget {
 }
 
 class _Legend extends StatelessWidget {
-  const _Legend(this.c);
+  const _Legend(this.c, this.advice);
   final Map<String, dynamic> c;
+  final CoverageAdvice? advice;
 
   @override
   Widget build(BuildContext context) {
@@ -98,9 +104,18 @@ class _Legend extends StatelessWidget {
           stat(Palette.gap, 'Gaps', pct('gap_pct')),
         ]),
         const SizedBox(height: 10),
-        const Text(
-          'Pink marks holes and surfaces with too few angles. Take photos of them from different spots, then check again.',
-          style: TextStyle(color: Palette.muted, fontSize: 12.5, height: 1.35),
+        if (advice != null) ...[
+          Text(advice!.headline,
+              style: TextStyle(
+                fontWeight: FontWeight.w700,
+                color: advice!.done ? Palette.accent : Palette.text,
+              )),
+          const SizedBox(height: 2),
+        ],
+        Text(
+          advice?.detail ??
+              'Pink marks holes and surfaces with too few angles. Take photos of them from different spots, then check again.',
+          style: const TextStyle(color: Palette.muted, fontSize: 12.5, height: 1.35),
         ),
       ]),
     );
