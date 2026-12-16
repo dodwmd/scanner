@@ -24,6 +24,7 @@ work.mkdir(parents=True, exist_ok=True)
 (work / "preview.png").write_bytes(b"\x89PNG\r\n\x1a\n")
 if not check:
     (work / "model_small.glb").write_bytes(m.build(()))
+    (work / "model_obj.zip").write_bytes(b"PK\x05\x06" + b"\0" * 18)
     (work / "report.json").write_text(json.dumps(
         {"photos": 90, "blurry": 1, "used": 86, "unmatched": 0, "stray": 3, "models": 2, "model_sizes": [86, 3]}))
 if check:

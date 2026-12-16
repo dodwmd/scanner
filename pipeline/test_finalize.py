@@ -2,6 +2,7 @@ import json, struct, sys, tempfile, unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
+import glb_util
 import reconstruct
 
 
@@ -50,6 +51,29 @@ class Finalize(unittest.TestCase):
             make_glb(Path(t) / "m.glb", "gone.jpg")
             with self.assertRaises(SystemExit):
                 reconstruct.finalize_glb(Path(t) / "m.glb")
+
+
+class MergeBuffers(unittest.TestCase):
+    def test_data_uri_buffers_are_folded_into_the_bin_chunk(self):
+        import base64
+        geo2 = bytes(range(16))
+        doc = {"asset": {"version": "2.0"},
+               "buffers": [{"byteLength": 4},
+                           {"byteLength": 16, "uri": "data:application/octet-stream;base64," + base64.b64encode(geo2).decode()}],
+               "bufferViews": [{"buffer": 0, "byteLength": 4}, {"buffer": 1, "byteOffset": 4, "byteLength": 8}],
+               "nodes": [{"mesh": 0}]}
+        with tempfile.TemporaryDirectory() as t:
+            t = Path(t)
+            glb_util.write_glb(t / "m.glb", doc, b"\x01\x02\x03\x04")
+            reconstruct.finalize_glb(t / "m.glb")
+            d2, b2, size, declared = parse(t / "m.glb")
+            self.assertEqual(size, declared)
+            self.assertEqual(len(d2["buffers"]), 1)
+            self.assertNotIn("uri", d2["buffers"][0])
+            v0, v1 = d2["bufferViews"]
+            self.assertEqual(b2[v0["byteOffset"]:v0["byteOffset"] + 4], b"\x01\x02\x03\x04")
+            self.assertEqual(b2[v1["byteOffset"]:v1["byteOffset"] + 8], geo2[4:12])
+            self.assertEqual({v["buffer"] for v in d2["bufferViews"]}, {0})
 
 
 class PickModel(unittest.TestCase):

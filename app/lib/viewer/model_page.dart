@@ -20,7 +20,11 @@ class ModelPage extends StatelessWidget {
     this.note,
     this.report,
     this.loadFull,
+    this.loadObj,
   });
+
+  /// Fetches the OBJ + textures zip (for Blender, MeshLab and similar), when the server has one.
+  final Future<File> Function()? loadObj;
 
   /// Which photos made it into the model (shown when something is worth knowing).
   final ScanReport? report;
@@ -51,11 +55,22 @@ class ModelPage extends StatelessWidget {
                 icon: const Icon(Icons.fact_check_outlined),
                 onPressed: () => _showReport(context, report!),
               ),
-            IconButton(
-              tooltip: 'Share model',
-              icon: const Icon(Icons.ios_share),
-              onPressed: () => _share(context),
-            ),
+            if (loadObj == null)
+              IconButton(
+                tooltip: 'Share model',
+                icon: const Icon(Icons.ios_share),
+                onPressed: () => _share(context),
+              )
+            else
+              PopupMenuButton<bool>(
+                tooltip: 'Share model',
+                icon: const Icon(Icons.ios_share),
+                onSelected: (obj) => obj ? _shareObj(context) : _share(context),
+                itemBuilder: (_) => const [
+                  PopupMenuItem(value: false, child: Text('Share 3D model (GLB)')),
+                  PopupMenuItem(value: true, child: Text('Share for desktop apps (OBJ zip)')),
+                ],
+              ),
           ],
         ),
         body: Stack(
@@ -112,6 +127,19 @@ class ModelPage extends StatelessWidget {
       messenger.hideCurrentSnackBar();
     }
     await SharePlus.instance.share(ShareParams(files: [XFile(f.path, mimeType: 'model/gltf-binary')], text: title));
+  }
+
+  Future<void> _shareObj(BuildContext context) async {
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.showSnackBar(const SnackBar(content: Text('Preparing the OBJ package…')));
+    try {
+      final f = await loadObj!();
+      messenger.hideCurrentSnackBar();
+      await SharePlus.instance.share(ShareParams(files: [XFile(f.path, mimeType: 'application/zip')], text: title));
+    } catch (_) {
+      messenger.hideCurrentSnackBar();
+      messenger.showSnackBar(const SnackBar(content: Text('Could not get the OBJ package. Check your connection.')));
+    }
   }
 
   static void _showReport(BuildContext context, ScanReport r) => showDialog<void>(

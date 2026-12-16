@@ -83,6 +83,10 @@ class FakeServer {
         {'id': 'bbbbbbbbbbbbbbbb', 'status': 'failed', 'quality': 'medium', 'created': 1.0, 'error': 'exit 1: boom'},
       ]);
     }
+    if (path.endsWith('model_obj.zip')) {
+      req.response.add(utf8.encode('PK-obj'));
+      return req.response.close();
+    }
     if (hasSmall && path.endsWith('model_small.glb')) {
       req.response.add(utf8.encode('small'));
       return req.response.close();
@@ -164,14 +168,21 @@ void main() {
     expect(f.readAsStringSync(), 'small');
   });
 
+  test('OBJ package downloads to the given file', () async {
+    final f = await ScannerClient(cfg()).downloadObj(jobId, File('${tmp.path}/o.zip'));
+    expect(f.readAsStringSync(), 'PK-obj');
+  });
+
   test('scan report and small size parse from a job', () {
     final j = JobStatus.fromJson({
       'id': 'a',
       'status': 'done',
       'small_size': 7000000,
+      'obj_size': 43000000,
       'report': {'photos': 90, 'blurry': 1, 'used': 88, 'unmatched': 0, 'stray': 3, 'models': 2},
     });
     expect(j.smallSize, 7000000);
+    expect(j.objSize, 43000000);
     expect(j.report!.headline, 'Used 88 of 90 photos');
     expect(JobStatus.fromJson({'id': 'a', 'status': 'done'}).report, isNull);
   });

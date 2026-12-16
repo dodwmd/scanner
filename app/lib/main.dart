@@ -366,10 +366,13 @@ class _ScansPageState extends State<ScansPage> with WidgetsBindingObserver {
     final client = ScannerClient(_settings);
     _snack('Downloading model…');
     ScanReport? report;
+    var hasObj = false;
     var haveView = await view.exists();
     try {
       try {
-        report = (await client.status(s.jobId!)).report;
+        final st = await client.status(s.jobId!);
+        report = st.report;
+        hasObj = st.objSize != null;
       } on CloudException {
         // the report is a nicety
       }
@@ -390,6 +393,7 @@ class _ScansPageState extends State<ScansPage> with WidgetsBindingObserver {
           file: shown,
           title: s.name,
           report: report,
+          loadObj: hasObj ? () => client.downloadObj(s.jobId!, File('${s.dir.path}/model_obj.zip')) : null,
           loadFull: () async {
             try {
               return await client.downloadModel(s.jobId!, full);

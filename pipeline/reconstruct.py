@@ -14,6 +14,9 @@ default 'scanner-pipeline', built from pipeline/Dockerfile).
 import argparse, os, shutil, struct, subprocess, sys, json, time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from glb_util import merge_buffers, read_glb, write_glb  # noqa: E402
+
 STAGES = ["filter", "features", "match", "sparse", "undistort",
           "mvs_convert", "dense", "mesh", "clean", "texture"]
 IMG_EXT = {".jpg", ".jpeg", ".png", ".tif", ".tiff"}
@@ -80,15 +83,13 @@ def finalize_glb(path):
     (what the app downloads) then has no texture and viewers render it black.
     Embed the sidecar images and replace the node transform with a y-down -> y-up roll."""
     path = Path(path)
-    data = path.read_bytes()
-    magic, version, _ = struct.unpack("<4sII", data[:12])
-    if magic != b"glTF" or version != 2:
-        sys.exit(f"{path} is not a GLB 2.0 file")
-    jlen, jtype = struct.unpack("<I4s", data[12:20])
-    doc = json.loads(data[20:20 + jlen])
-    off = 20 + jlen
-    blen, _ = struct.unpack("<I4s", data[off:off + 8])
-    binary = bytearray(data[off + 8:off + 8 + blen])
+    try:
+        doc, binary = read_glb(path)
+    except ValueError as e:
+        sys.exit(str(e))
+    # OpenMVS puts every atlas after the first in a base64 data: URI buffer; fold them into the BIN chunk
+    doc, binary = merge_buffers(doc, binary, path.parent)
+    binary = bytearray(binary)
 
     for img in doc.get("images", []):
         uri = img.get("uri")
@@ -113,13 +114,7 @@ def finalize_glb(path):
         binary.append(0)
     doc["buffers"][0]["byteLength"] = len(binary)
 
-    j = json.dumps(doc, separators=(",", ":")).encode()
-    j += b" " * (-len(j) % 4)
-    out = struct.pack("<4sII", b"glTF", 2, 12 + 8 + len(j) + 8 + len(binary))
-    out += struct.pack("<I4s", len(j), b"JSON") + j + struct.pack("<I4s", len(binary), b"BIN\0") + binary
-    tmp = path.with_suffix(".glb.tmp")
-    tmp.write_bytes(out)
-    tmp.replace(path)
+    write_glb(path, doc, binary)
 
 
 def pick_model(sparse):
@@ -391,6 +386,11 @@ def main():
                 mounts, gpu, force_docker=True)
         except SystemExit as e:
             log(f"small model skipped: {e}")
+        try:  # OBJ + textures for desktop tools (Blender, MeshLab, CAD)
+            run("python3", ["/opt/mesh/export_obj.py", out_glb, work / "model_obj.zip"],
+                mounts, gpu, force_docker=True)
+        except SystemExit as e:
+            log(f"OBJ export skipped: {e}")
 
     if out_glb.exists() and a.preview:
         run("python3", ["/opt/mesh/render_preview.py", out_glb, work / "preview.png"], mounts, gpu, force_docker=True)

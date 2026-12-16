@@ -80,6 +80,7 @@ class _ServerPageState extends State<ServerPage> {
             file: f,
             title: label(j),
             report: j.report,
+            loadObj: j.objSize == null ? null : () => _client.downloadObj(j.id, File('${f.path}.obj.zip')),
             loadFull: () => _client.downloadModel(j.id, File('${f.path}.full.glb')),
           ),
         ),

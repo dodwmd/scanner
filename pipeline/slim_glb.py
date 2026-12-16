@@ -4,37 +4,18 @@
 Textures are ~85% of a finished model (an 8-atlas room is 45 MB, 37 MB of it JPEG). Geometry is left
 untouched. Runs inside the image (needs Pillow).
 Usage: slim_glb.py in.glb out.glb [MAX_PX=1536] [QUALITY=78]"""
-import io, json, struct, sys
+import io, sys
 from pathlib import Path
 
-
-def read_glb(path):
-    data = Path(path).read_bytes()
-    magic, version, _ = struct.unpack("<4sII", data[:12])
-    if magic != b"glTF" or version != 2:
-        raise ValueError(f"{path} is not a GLB 2.0 file")
-    jlen = struct.unpack("<I", data[12:16])[0]
-    doc = json.loads(data[20:20 + jlen])
-    off = 20 + jlen
-    blen = struct.unpack("<I", data[off:off + 4])[0]
-    return doc, data[off + 8:off + 8 + blen]
-
-
-def write_glb(path, doc, binary):
-    j = json.dumps(doc, separators=(",", ":")).encode()
-    j += b" " * (-len(j) % 4)
-    binary = bytes(binary) + b"\0" * (-len(binary) % 4)
-    out = struct.pack("<4sII", b"glTF", 2, 12 + 8 + len(j) + 8 + len(binary))
-    out += struct.pack("<I4s", len(j), b"JSON") + j + struct.pack("<I4s", len(binary), b"BIN\0") + binary
-    tmp = Path(str(path) + ".tmp")
-    tmp.write_bytes(out)
-    tmp.replace(path)
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from glb_util import merge_buffers, read_glb, write_glb  # noqa: E402,F401
 
 
 def slim(src, dst, max_px=1536, quality=78):
     """Returns (old_bytes, new_bytes)."""
     from PIL import Image
     doc, binary = read_glb(src)
+    doc, binary = merge_buffers(doc, binary, Path(src).parent)
     views = doc["bufferViews"]
     images = doc.get("images", [])
     replaced = {}

@@ -39,6 +39,24 @@ class Slim(unittest.TestCase):
             self.assertEqual(d2["buffers"][0]["byteLength"], len(b2))
             self.assertEqual(v1["byteOffset"] % 4, 0)
 
+    def test_geometry_in_a_second_data_uri_buffer_survives(self):
+        import base64
+        geo = struct.pack("<9f", 5, 6, 7, 8, 9, 10, 11, 12, 13)
+        tex = jpeg((300, 300))
+        doc = {"asset": {"version": "2.0"},
+               "buffers": [{"byteLength": len(tex)},
+                           {"byteLength": len(geo), "uri": "data:application/octet-stream;base64," + base64.b64encode(geo).decode()}],
+               "bufferViews": [{"buffer": 0, "byteLength": len(tex)}, {"buffer": 1, "byteLength": len(geo)}],
+               "images": [{"bufferView": 0, "mimeType": "image/jpeg"}]}
+        with tempfile.TemporaryDirectory() as t:
+            src, dst = Path(t) / "a.glb", Path(t) / "b.glb"
+            slim_glb.write_glb(src, doc, tex)
+            slim_glb.slim(src, dst, max_px=100)
+            d2, b2 = slim_glb.read_glb(dst)
+            self.assertEqual(len(d2["buffers"]), 1)
+            v = d2["bufferViews"][1]
+            self.assertEqual(b2[v["byteOffset"]:v["byteOffset"] + v["byteLength"]], geo)
+
 
 if __name__ == "__main__":
     unittest.main()

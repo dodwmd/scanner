@@ -51,6 +51,7 @@ class JobStatus {
     this.size,
     this.coverage,
     this.smallSize,
+    this.objSize,
     this.report,
   });
 
@@ -62,6 +63,9 @@ class JobStatus {
 
   /// Bytes of the phone-friendly model, when the server made one.
   final int? smallSize;
+
+  /// Bytes of the OBJ + textures package for desktop tools, when the server made one.
+  final int? objSize;
 
   /// Which photos were used (null on older servers and coverage checks).
   final ScanReport? report;
@@ -83,6 +87,7 @@ class JobStatus {
     size: (j['size'] as num?)?.toInt(),
     coverage: j['coverage'] as Map<String, dynamic>?,
     smallSize: (j['small_size'] as num?)?.toInt(),
+    objSize: (j['obj_size'] as num?)?.toInt(),
     report: ScanReport.fromJson(j['report']),
     created: j['created'] is num
         ? DateTime.fromMillisecondsSinceEpoch(((j['created'] as num) * 1000).round())
@@ -329,11 +334,17 @@ class ScannerClient {
     }
   }
 
-  Future<File> downloadModel(String id, File dest, {bool small = false}) => _guard((c) async {
+  /// OBJ + MTL + textures as a zip, for desktop tools. Throws if the server has none.
+  Future<File> downloadObj(String id, File dest) => _download('/jobs/$id/model_obj.zip', dest);
+
+  Future<File> downloadModel(String id, File dest, {bool small = false}) =>
+      _download('/jobs/$id/${small ? 'model_small.glb' : 'model.glb'}', dest);
+
+  Future<File> _download(String path, File dest) => _guard((c) async {
     final resp = await (await _open(
       c,
       'GET',
-      _uri('/jobs/$id/${small ? 'model_small.glb' : 'model.glb'}'),
+      _uri(path),
     )).close();
     if (resp.statusCode != 200) {
       _fail(resp.statusCode, await utf8.decodeStream(resp));

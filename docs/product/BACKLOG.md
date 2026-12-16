@@ -85,6 +85,9 @@ The coverage check now uploads 1024 px copies (native Kotlin decode at reduced s
 ### B-25 Capture coaching  P1 S  [done]
 "Getting a good scan" sheet the first time the camera opens (move not just turn, overlap, texture, light, hold still), reopenable from a help button; a live coach line on the preview: where to stand, "turn toward the empty part of the ring: N directions to go", "full circle: take a few steps sideways and go again", then "tap the grid button to check for gaps". Logic and sheet unit-tested; shown on the emulator. Whether it raises first-scan success on real phones is unmeasured.
 
+### B-26 Export for desktop tools (OBJ) and a cleaner GLB  P2 S  [done]
+The pipeline also writes `model_obj.zip` (model.obj, model.mtl, textures copied untouched from the GLB, y-up, bad UVs cleaned); the viewer's share button offers "GLB" or "OBJ zip for desktop apps". Checked on the real 222k-face model: same face count and bounds as the GLB, all 8 textures attached, loads in trimesh. Along the way: OpenMVS puts every atlas after the first in a base64 data: URI buffer, which `finalize_glb` ignored; GLBs are now folded into one BIN chunk (the real model went from 44.8 to 43.0 MB, and tools that read only the BIN chunk now work). Not verified: opening the OBJ in Blender/MeshLab by hand; PLY not offered (OBJ covers the same tools).
+
 ### B-15 Account + purchase flow  P2 L  (deferred: no monetisation yet)
 
 ### B-16 Store listing assets  P0 M  [drafted: see STORE_LISTING.md]

@@ -15,6 +15,7 @@ STUB_OK = textwrap.dedent("""
     (work / "preview.png").write_bytes(b"png")
     if "check" not in sys.argv:
         (work / "model_small.glb").write_bytes(b"glTF-small")
+        (work / "model_obj.zip").write_bytes(b"PK-obj")
         (work / "report.json").write_text('{"photos": 10, "used": 8}')
     if "check" in sys.argv:
         (work / "coverage.json").write_text('{"good_pct": 80.0, "weak_pct": 12.0, "gap_pct": 8.0}')
@@ -85,10 +86,13 @@ class Flow(Base):
         self.assertEqual(j["small_size"], len(b"glTF-small"))
         self.assertEqual(j["report"]["used"], 8)
         self.assertEqual(self.req(f"/jobs/{jid}/model_small.glb")[1], b"glTF-small")
+        self.assertEqual(j["obj_size"], 6)
+        self.assertEqual(self.req(f"/jobs/{jid}/model_obj.zip")[1], b"PK-obj")
         _, b = self.req("/jobs?quality=check", "POST", make_zip())
         jid = json.loads(b)["id"]
         self.assertIsNone(self.wait(jid, {"done"}).get("small_size"))
         self.assertEqual(self.req(f"/jobs/{jid}/model_small.glb")[0], 404)
+        self.assertEqual(self.req(f"/jobs/{jid}/model_obj.zip")[0], 404)
 
     def test_check_quality_reports_coverage(self):
         code, b = self.req("/jobs?quality=check", "POST", make_zip())
