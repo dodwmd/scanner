@@ -10,6 +10,7 @@ import 'export.dart';
 import 'guidance.dart';
 import 'orientation.dart';
 import 'session.dart';
+import 'shrink.dart';
 
 /// Uploads the photos so far for a fast, coarse reconstruction in which areas the
 /// photos don't cover well are pink, then shows it in the 3D viewer.
@@ -65,7 +66,11 @@ Future<void> runCoverageCheck(
   JobStatus? done;
   await WakelockPlus.enable();
   try {
-    final zip = await exportSessionZip(s);
+    final zip = await exportSessionZip(
+      s,
+      maxEdge: checkPhotoEdge,
+      onProgress: (d, t) => progress.value = 'Preparing photos $d of $t…',
+    );
     jobId = await client.uploadResumable(
       zip,
       quality: 'check',

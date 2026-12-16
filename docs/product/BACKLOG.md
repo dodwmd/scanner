@@ -77,6 +77,9 @@ The pipeline writes `report.json` (photos sent, blurry, used, left out as a sepa
 ### B-23 Phone-friendly model  P1 S  [done]
 The pipeline also writes `model_small.glb` (textures shrunk to 1536 px and re-compressed, geometry untouched); the real 44.8 MB model becomes 7.4 MB. The app views the small copy and downloads the full model only when the user shares. Falls back to the full model on older servers. Verified in the podman image on the real model; emulator checked that viewing fetches the small file and sharing fetches the full one. Not measured: real-phone load time and memory.
 
+### B-24 Fast coverage check: shrink photos on the phone  P1 S  [done]
+The coverage check now uploads 1024 px copies (native Kotlin decode at reduced size, JPEG 85, orientation and focal length kept) instead of the originals; originals are never touched, a photo that cannot be shrunk is sent unchanged. 12 photos of 4000x3000 (47 MB) became a 1.07 MB zip; on the emulator (debug build, slow CPU) preparing them took about 3 s. At 10 Mbit/s up that is roughly 38 s of upload saved per 12 photos. Full builds still upload the originals (texture quality depends on them). Unit-tested with an injected shrinker; native path verified on the emulator only.
+
 ### B-15 Account + purchase flow  P2 L  (deferred: no monetisation yet)
 
 ### B-16 Store listing assets  P0 M  [drafted: see STORE_LISTING.md]
