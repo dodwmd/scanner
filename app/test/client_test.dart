@@ -150,7 +150,7 @@ void main() {
     expect(fake.seen.first, startsWith('POST /uploads?quality=low&size=9500000'));
 
     expect((await c.status(id)).status, 'running');
-    expect((await c.status(id)).label, 'Processing: colmap mapper');
+    expect((await c.status(id)).label, 'Step 3 of 9: Working out where each photo was taken');
     expect((await c.status(id)).status, 'done');
 
     final f = await c.downloadModel(id, File('${tmp.path}/m.glb'));
@@ -270,7 +270,7 @@ void main() {
     expect(jobs[0].status, 'done');
     expect(jobs[0].size, 4533844);
     expect(jobs[0].created!.year, 2026);
-    expect(jobs[1].label, 'Failed: exit 1: boom');
+    expect(jobs[1].label, 'Failed: Something went wrong on the server.');
     expect(JobStatus(id: 'x', status: 'uploading').label, contains('resume'));
     await c.deleteJob('aaaaaaaaaaaaaaaa');
     expect(fake.seen.last, startsWith('DELETE /jobs/aaaaaaaaaaaaaaaa'));

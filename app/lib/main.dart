@@ -10,6 +10,7 @@ import 'capture/capture_page.dart';
 import 'capture/export.dart';
 import 'capture/session.dart';
 import 'cloud/client.dart';
+import 'cloud/progress.dart';
 import 'cloud/report.dart';
 import 'cloud/retry.dart';
 import 'cloud/server_page.dart';
@@ -472,7 +473,7 @@ class _ScansPageState extends State<ScansPage> with WidgetsBindingObserver {
       'failed' => ('Failed', Palette.bad, false),
       'uploading' => ('Upload paused', Palette.warn, false),
       'queued' => ('Queued', Palette.warn, true),
-      _ => (job.stage == null ? 'Processing' : 'Processing · ${job.stage}', Palette.accent, true),
+      _ => (stageInfo(job.stage)?.text ?? 'Processing', Palette.accent, true),
     };
   }
 
@@ -522,6 +523,22 @@ class _ScansPageState extends State<ScansPage> with WidgetsBindingObserver {
                 ),
                 const SizedBox(height: 8),
                 StatusChip(label, color, busy: busy),
+                if (job?.progress != null) ...[
+                  const SizedBox(height: 8),
+                  Semantics(
+                    label: 'About ${(job!.progress! * 100).round()} percent done. ${stageInfo(job.stage)?.label ?? ''}',
+                    excludeSemantics: true,
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(4),
+                      child: LinearProgressIndicator(value: job.progress, minHeight: 4),
+                    ),
+                  ),
+                ],
+                if (job?.status == 'failed') ...[
+                  const SizedBox(height: 6),
+                  Text(friendlyError(job!.error).fix,
+                      style: const TextStyle(color: Palette.muted, fontSize: 12.5, height: 1.35)),
+                ],
                 if (up != null) ...[
                   const SizedBox(height: 8),
                   ClipRRect(

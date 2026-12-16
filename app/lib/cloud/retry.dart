@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import 'client.dart';
+import 'progress.dart';
 
 /// Asks how to retry a failed job and re-queues it. Returns true if a retry was queued.
 Future<bool> retryFailedJob(BuildContext context, ScannerClient client, String jobId, String? error) async {
@@ -10,7 +11,7 @@ Future<bool> retryFailedJob(BuildContext context, ScannerClient client, String j
     builder: (c) => AlertDialog(
       title: const Text('Retry this scan?'),
       content: Text(
-        '${error == null ? '' : '$error\n\n'}'
+        '${error == null ? '' : '${friendlyError(error)}\n\n'}'
         'Continue keeps the finished steps and resumes where it stopped. '
         'Start over throws away all intermediate results; use it if you suspect they are bad.',
       ),

@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'progress.dart';
 import 'report.dart';
 
 /// Server connection settings, persisted as settings.json next to the sessions.
@@ -73,6 +74,9 @@ class JobStatus {
   /// For 'check' jobs: percent of the mesh that is good / weak / a gap.
   final Map<String, dynamic>? coverage;
 
+  /// Rough share of a build that is done (0..1), null when the step is unknown.
+  double? get progress => status == 'running' ? stageInfo(stage)?.fraction : null;
+
   bool get isActive => isProcessing || status == 'uploading';
 
   /// Server is working on it (an unfinished upload is not).
@@ -97,9 +101,9 @@ class JobStatus {
   String get label => switch (status) {
     'uploading' => 'Upload incomplete: tap upload to resume',
     'queued' => 'Queued on server',
-    'running' => stage == null ? 'Processing…' : 'Processing: $stage',
+    'running' => stageInfo(stage)?.label ?? 'Processing…',
     'done' => 'Model ready',
-    _ => 'Failed${error == null ? '' : ': $error'}',
+    _ => 'Failed: ${friendlyError(error).message}',
   };
 }
 
