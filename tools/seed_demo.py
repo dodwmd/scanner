@@ -6,12 +6,12 @@ screenshots of the UI, not reconstruction input. With a server URL, two scans ar
 tools/demo_pipeline.py as the pipeline) so the list shows a ready model and one in progress.
 Push with: adb push seed.tar /data/local/tmp; adb shell run-as <id> tar xf /data/local/tmp/seed.tar -C .
 """
+import hashlib
 import json
 import shutil
 import sys
 import time
 import urllib.request
-import zipfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -28,8 +28,9 @@ SCANS = [  # name, photos, heading step (deg), minutes ago, upload?
 ]
 
 
-def req(path, data=None, method="GET"):
-    r = urllib.request.Request(server + path, data=data, method=method, headers={"Authorization": f"Bearer {token}"})
+def req(path, data=None, method="GET", headers=None):
+    r = urllib.request.Request(server + path, data=data, method=method,
+                               headers={"Authorization": f"Bearer {token}", **(headers or {})})
     return json.load(urllib.request.urlopen(r))
 
 
@@ -47,12 +48,14 @@ for name, n, step, ago, upload in SCANS:
     meta = {"version": 1, "name": name, "created": t0.isoformat(), "photos": photos}
     (d / "session.json").write_text(json.dumps(meta, indent=1))
     if upload and server:
-        zp = out / f"{d.name}.zip"
-        with zipfile.ZipFile(zp, "w") as z:
-            z.write(d / "session.json", "session.json")
-            for p in photos:
-                z.write(d / p["file"], p["file"])
-        jid = req("/jobs?quality=medium", zp.read_bytes(), "POST")["id"]
+        files = {"session.json": (d / "session.json").read_bytes()}
+        files.update({p["file"]: (d / p["file"]).read_bytes() for p in photos})
+        manifest = {"files": [{"name": n, "size": len(b), "sha256": hashlib.sha256(b).hexdigest()}
+                              for n, b in sorted(files.items())]}
+        jid = req("/scans?quality=medium", json.dumps(manifest).encode(), "POST")["id"]
+        for n, b in files.items():
+            req(f"/scans/{jid}/files?name={n}", b, "PUT", {"Upload-Offset": "0"})
+        req(f"/scans/{jid}/build", b"", "POST")
         meta["job_id"] = jid
         (d / "session.json").write_text(json.dumps(meta, indent=1))
         print(name, jid, upload, flush=True)

@@ -1,14 +1,29 @@
 #!/usr/bin/env python3
-"""Scan upload + reconstruction job server. Standard library only.
+"""Scan sync + reconstruction job server. Standard library only.
 
-  POST /jobs?quality=check|low|medium|high   body: scan zip (from the app)  -> 202 {"id": ...}
-  Resumable upload (what the app uses; survives dropped connections and restarts):
-  POST /uploads?quality=..&size=N      -> 201 {"id", "offset": 0}
-  GET  /uploads/<id>                   -> {"offset", "size"}   (bytes received so far)
-  PUT  /uploads/<id>  Upload-Offset: K, body = bytes K.. -> {"offset"}; when offset == size the
-                                          job is queued ({"complete": true}). Wrong K -> 409 {"offset"}.
+Photos are synced one file at a time (rsync-like, over plain HTTP; there is no zip upload):
+
+  POST /scans?quality=check|low|medium|high   body: manifest (JSON, below)
+       -> 201 {"id", "missing": [names], "partial": {name: bytes already held}, "have", "total", "bytes_missing"}
+       creates the job
+  POST /scans/<id>/manifest                   body: manifest -> 200 same shape. Replaces the wanted file
+       set: files no longer listed are deleted, changed files are re-requested. Job must not be queued/running.
+  GET  /scans/<id>/files?name=N               -> {"offset", "size"}  bytes of file N the server holds
+  PUT  /scans/<id>/files?name=N  Upload-Offset: K, body = bytes K..end of the file
+       -> 200 {"offset", "complete", "missing": n}. The bytes go to a temp file; when the size matches, the
+       sha256 must match the manifest, then the file is renamed into place (atomic). A cut connection keeps
+       the valid prefix: ask GET .../files for the offset and continue. Wrong K -> 409 {"offset"}; wrong
+       checksum -> 422 (temp file dropped, resend from 0).
+  POST /scans/<id>/build[?quality=Q]          -> 202 {"id"}; 409 {"missing": [...]} unless every file is here.
+       Reconstruction is always a full run over the synced files (stages are only skipped when retrying
+       an unchanged scan).
+
+Manifest: {"files": [{"name": "images/IMG_0001.jpg" | "session.json", "size": bytes, "sha256": hex}, ...]}
+Names are validated (no paths, no dots first); at most MAX_FILES files, MAX_FILE_BYTES per file, MAX_UPLOAD_MB
+in total. Low disk answers 507.
+
   GET  /jobs                           -> list of jobs
-  GET  /jobs/<id>                      -> {"status": queued|running|done|failed, "stage", "error", ...}
+  GET  /jobs/<id>                      -> {"status": uploading|queued|running|done|failed, "stage", "error", ...}
   GET  /jobs/<id>/model.glb            -> the textured mesh (once done)
   GET  /jobs/<id>/model_small.glb      -> phone-friendly copy (small textures), 404 if none
   GET  /jobs/<id>/model_obj.zip        -> OBJ + MTL + textures for desktop tools, 404 if none
@@ -17,7 +32,7 @@
   POST /jobs/<id>/retry[?restart=1]    -> re-queue a failed job: continues from the last finished
                                           stage, or starts from scratch with restart=1
   DELETE /jobs/<id>                    -> remove a job and its files (not while running)
-  GET  /health
+  GET  /status, GET /health
 
 Auth: if SCANNER_TOKEN is set, every route except /health needs
 `Authorization: Bearer <token>`.
@@ -28,17 +43,21 @@ SCANNER_PIPELINE (default ../pipeline/reconstruct.py), SCANNER_PORT (8080),
 SCANNER_HOST (127.0.0.1; use 0.0.0.0 behind a TLS proxy).
 Jobs run one at a time; state lives in <data>/<id>/job.json and survives restarts.
 """
-import hmac, json, os, queue, re, secrets, shutil, signal, subprocess, sys, threading, time, zipfile
+import hashlib, hmac, json, os, queue, re, secrets, shutil, signal, socket, subprocess, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 
 QUALITIES = ("check", "low", "medium", "high")
 ID_RE = re.compile(r"^[0-9a-f]{16}$")
-UPLOAD_TTL = 24 * 3600  # unfinished resumable uploads are dropped after this
-MAX_CHUNK = 32 << 20
-API_VERSION = 2  # bump when the app must be newer/older to talk to this server
-FREE_MARGIN = 3  # refuse an upload unless the disk has this many times its size free (zip + extracted + work)
+UPLOAD_TTL = 24 * 3600  # never-built scans with no activity for this long are dropped
+MAX_FILES = 2000
+MAX_FILE_BYTES = 64 << 20  # one photo
+MAX_MANIFEST_BYTES = 2 << 20
+API_VERSION = 3  # bump when the app must be newer/older to talk to this server
+FREE_MARGIN = 3  # refuse a sync unless the disk has this many times the missing bytes free (photos + work)
+NAME_RE = re.compile(r"^(?:session\.json|images/[A-Za-z0-9][A-Za-z0-9._-]{0,99}\.(?i:jpe?g|png))$")
+SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 STAGE_RE = re.compile(r"\] \$ (?:\S*/)?(\S+)(?: (\S+))?")
 
 
@@ -53,6 +72,8 @@ class Store:
         self.q = queue.Queue()
         self.lock = threading.Lock()
         self.stopping = False
+        self.file_locks = {}
+        self.writers = {}  # jid+name -> connection of the request now receiving that file
         self._recover()
         threading.Thread(target=self._worker, daemon=True).start()
 
@@ -80,17 +101,113 @@ class Store:
     def _recover(self):
         for j in sorted(self.list(), key=lambda j: j.get("created", 0)):
             if j["status"] == "uploading":
-                stale = time.time() - j.get("created", 0) > UPLOAD_TTL
-                if stale or not j.get("resumable"):  # single-shot uploads can't be continued
+                idle = time.time() - j.get("touched", j.get("created", 0))
+                if idle > UPLOAD_TTL:
                     shutil.rmtree(self.dir(j["id"]), ignore_errors=True)
                 continue
             if j["status"] == "running":
                 # a pipeline from before the restart may still be alive: two on one work dir corrupt it
                 self.stop_pipeline(j["id"], j)
-                self.write(j["id"], status="queued", pid=None, pgid=None)  # interrupted: resume (finished stages are skipped)
+                self.write(j["id"], status="queued", pid=None, pgid=None)  # finished stages are skipped
                 j["status"] = "queued"
             if j["status"] == "queued":
                 self.q.put(j["id"])
+
+    # ---- synced scan files -------------------------------------------------------------------------
+    # <job>/manifest.json  what the app wants the server to hold: {name: {"size", "sha256"}}
+    # <job>/done.json      files that arrived complete and verified: same shape
+    # <job>/scan/          session.json and images/ (what the pipeline reads)
+    # <job>/parts/         temp files of uploads in progress
+
+    def scan_dir(self, jid): return self.dir(jid) / "scan"
+
+    def _json_file(self, jid, name):
+        try:
+            return json.loads((self.dir(jid) / name).read_text())
+        except (OSError, ValueError):
+            return {}
+
+    def _save_json(self, jid, name, obj):
+        d = self.dir(jid)
+        tmp = d / (name + ".tmp")
+        tmp.write_text(json.dumps(obj))
+        tmp.replace(d / name)
+
+    def file_lock(self, jid):
+        with self.lock:
+            return self.file_locks.setdefault(jid, threading.Lock())
+
+    def sync_state(self, jid):
+        """What is still missing for this scan: {"missing": [names], "have", "total", "bytes_missing"}."""
+        want, done = self._json_file(jid, "manifest.json"), self._json_file(jid, "done.json")
+        missing = sorted(n for n, m in want.items() if done.get(n) != m or not (self.scan_dir(jid) / n).is_file())
+        partial = {}  # bytes of a half-received file already here: the client continues from there
+        for n in missing:
+            p = self.part_path(jid, n)
+            if p.exists() and 0 < p.stat().st_size < want[n]["size"]:
+                partial[n] = p.stat().st_size
+        return {"missing": missing, "have": len(want) - len(missing), "total": len(want), "partial": partial,
+                "bytes_missing": sum(want[n]["size"] - partial.get(n, 0) for n in missing)}
+
+    def set_manifest(self, jid, files):
+        """Make [files] the wanted set: drop files that are no longer wanted or have changed. Returns sync_state."""
+        with self.file_lock(jid):
+            old, done = self._json_file(jid, "manifest.json"), self._json_file(jid, "done.json")
+            scan = self.scan_dir(jid)
+            for n in list(done):
+                if files.get(n) != done[n]:  # removed from the scan, or edited: the stored copy is stale
+                    try:
+                        (scan / n).unlink()
+                    except OSError:
+                        pass
+                    del done[n]
+            for n in {p.name for p in (self.dir(jid) / "parts").glob("*.part")} if (self.dir(jid) / "parts").is_dir() else ():
+                if n[:-5].replace("__", "/", 1) not in files:
+                    try:
+                        (self.dir(jid) / "parts" / n).unlink()
+                    except OSError:
+                        pass
+            img = scan / "images"
+            if img.is_dir():  # nothing the app did not list may linger for the next build
+                for p in img.iterdir():
+                    if f"images/{p.name}" not in files:
+                        try:
+                            p.unlink()
+                        except OSError:
+                            pass
+            self._save_json(jid, "done.json", done)
+            self._save_json(jid, "manifest.json", files)
+        self.write(jid, touched=time.time(), photos=sum(1 for n in files if n.startswith("images/")))
+        return self.sync_state(jid)
+
+    def part_path(self, jid, name):
+        return self.dir(jid) / "parts" / (name.replace("/", "__") + ".part")
+
+    def manifest_hash(self, jid):
+        return hashlib.sha256(json.dumps(self._json_file(jid, "manifest.json"), sort_keys=True).encode()).hexdigest()
+
+    def prepare_build(self, jid, quality=None):
+        """Queue a build of the synced files. Returns an error dict, or None when queued."""
+        with self.lock:
+            job = self.read(jid)
+            if not job:
+                return {"error": "no such job", "code": 404}
+            if job["status"] not in ("uploading", "done", "failed"):
+                return {"error": f"job is {job['status']}", "code": 409}
+        st = self.sync_state(jid)
+        if not st["total"] or not any(n.startswith("images/") for n in self._json_file(jid, "manifest.json")):
+            return {"error": "the scan has no photos", "code": 400}
+        if st["missing"]:
+            return {"error": f"{len(st['missing'])} file(s) have not arrived yet", "missing": st["missing"], "code": 409}
+        h = self.manifest_hash(jid)
+        if job.get("built_hash") != h:
+            shutil.rmtree(self.dir(jid) / "work", ignore_errors=True)  # different photos: a full run
+        changes = {"built_hash": h, "finished": None, "error": None, "stage": None, "touched": time.time()}
+        if quality:
+            changes["quality"] = quality
+        self.write(jid, **changes)
+        self.enqueue(jid)
+        return None
 
     def _is_our_pipeline(self, jid, pid):
         """True only if `pid` is alive and its command line names this job's directory (guards pid reuse)."""
@@ -187,10 +304,11 @@ class Store:
                 return "no such job"
             if job["status"] != "failed":
                 return f"job is {job['status']}, only failed jobs can be retried"
-            if not (self.dir(jid) / "scan.zip").exists():
-                return "the uploaded scan is gone; upload it again"
-        if restart:
+        if self.sync_state(jid)["missing"] or not self.sync_state(jid)["total"]:
+            return "the uploaded scan is gone; upload it again"
+        if restart or self.read(jid).get("built_hash") != self.manifest_hash(jid):
             shutil.rmtree(self.dir(jid) / "work", ignore_errors=True)
+            self.write(jid, built_hash=self.manifest_hash(jid))
         with open(self.dir(jid) / "log.txt", "ab") as f:
             f.write(f"\n=== retry ({'from scratch' if restart else 'continuing'}) ===\n".encode())
         self.write(jid, status="queued", error=None, stage=None, finished=None)
@@ -222,9 +340,13 @@ class Store:
         if not job:
             return
         d = self.dir(jid)
-        photos = count_images(d / "scan.zip")
+        state = self.sync_state(jid)
+        if state["missing"] or not state["total"]:  # never build from a partial scan
+            self.write(jid, status="failed", finished=time.time(), eta=None, error="the scan is incomplete: upload it again")
+            return
+        photos = self.read(jid).get("photos")
         self.write(jid, status="running", started=time.time(), error=None, photos=photos, eta=None)
-        cmd = [sys.executable, str(self.pipeline), str(d / "scan.zip"), str(d / "work"),
+        cmd = [sys.executable, str(self.pipeline), str(self.scan_dir(jid) / "images"), str(d / "work"),
                "--quality", job["quality"], "--preview"]
         with open(d / "log.txt", "ab") as log:
             env = {**os.environ, "SCANNER_JOB": jid}  # the pipeline labels its containers with this
@@ -291,14 +413,6 @@ class Store:
         return f"exit {code}"
 
 
-def count_images(path: Path):
-    try:
-        with zipfile.ZipFile(path) as z:
-            return sum(1 for n in z.namelist() if n.lower().endswith((".jpg", ".jpeg", ".png")))
-    except (zipfile.BadZipFile, OSError):
-        return None
-
-
 def estimate_remaining(history, quality, photos, stage, stage_elapsed):
     """Seconds left in a running job, from earlier finished jobs of the same quality, or None.
 
@@ -320,18 +434,6 @@ def estimate_remaining(history, quality, photos, stage, stage_elapsed):
     if stage in order:
         left += sum(rate.get(n, 0.0) for n in order[order.index(stage) + 1:])
     return int(left)
-
-
-def check_zip(path: Path):
-    """Return an error string if this isn't a usable scan zip, else None."""
-    try:
-        with zipfile.ZipFile(path) as z:
-            names = z.namelist()
-    except zipfile.BadZipFile:
-        return "not a valid zip file"
-    if not any(n.lower().endswith((".jpg", ".jpeg", ".png")) for n in names):
-        return "zip contains no images"
-    return None
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -368,7 +470,13 @@ class Handler(BaseHTTPRequestHandler):
             shutil.copyfileobj(f, self.wfile)
 
     def _public(self, j):
-        return {k: v for k, v in j.items() if k != "path"}
+        out = {k: v for k, v in j.items() if k not in ("path", "built_hash", "touched")}
+        if j.get("status") == "uploading":  # how far the photo sync got, so a reopened app can show it
+            want = self.store._json_file(j["id"], "manifest.json")
+            missing = set(self.store.sync_state(j["id"])["missing"])
+            out["photos_total"] = sum(1 for n in want if n.startswith("images/"))
+            out["photos_have"] = sum(1 for n in want if n.startswith("images/") and n not in missing)
+        return out
 
     def do_GET(self):
         url = urlparse(self.path)
@@ -383,11 +491,15 @@ class Handler(BaseHTTPRequestHandler):
                 "api": API_VERSION, "queued": c["queued"], "running": c["running"], "jobs": sum(c.values()),
                 "free_bytes": self.store.free_bytes(), "max_upload": self.max_upload,
                 "retention_days": self.store.retention_days})
-        if len(parts) == 2 and parts[0] == "uploads" and ID_RE.match(parts[1]):
-            job, have = self._upload_state(parts[1])
-            if job is None:
-                return self._json(404, {"error": "no such upload"})
-            return self._json(200, {"offset": have, "size": job["size"]})
+        if len(parts) == 3 and parts[0] == "scans" and ID_RE.match(parts[1]) and parts[2] == "files":
+            name = parse_qs(urlparse(self.path).query).get("name", [""])[0]
+            want = self.store._json_file(parts[1], "manifest.json")
+            if not self.store.read(parts[1]) or name not in want:
+                return self._json(404, {"error": "no such file in this scan"})
+            if self.store._json_file(parts[1], "done.json").get(name) == want[name]:
+                return self._json(200, {"offset": want[name]["size"], "size": want[name]["size"]})
+            part = self.store.part_path(parts[1], name)
+            return self._json(200, {"offset": part.stat().st_size if part.exists() else 0, "size": want[name]["size"]})
         if parts == ["jobs"]:
             return self._json(200, [self._public(j) for j in self.store.list()])
         if len(parts) >= 2 and parts[0] == "jobs" and ID_RE.match(parts[1]):
@@ -416,55 +528,91 @@ class Handler(BaseHTTPRequestHandler):
                     return self._file(d / "log.txt", "text/plain; charset=utf-8")
         self._json(404, {"error": "not found"})
 
-    def _upload_state(self, jid):
-        job = self.store.read(jid)
-        if not job or job.get("status") != "uploading" or not job.get("resumable"):
-            return None, None
-        part = self.store.dir(jid) / "scan.zip.part"
-        return job, (part.stat().st_size if part.exists() else 0)
+    timeout = 120  # a stalled client must not hold a worker thread (or a file lock) forever
 
     def do_PUT(self):
-        parts = [p for p in urlparse(self.path).path.split("/") if p]
+        url = urlparse(self.path)
+        parts = [p for p in url.path.split("/") if p]
         if not self._authed():
             return self._json(401, {"error": "unauthorized"})
-        if len(parts) != 2 or parts[0] != "uploads" or not ID_RE.match(parts[1]):
+        if len(parts) != 3 or parts[0] != "scans" or not ID_RE.match(parts[1]) or parts[2] != "files":
             return self._json(404, {"error": "not found"})
-        jid = parts[1]
+        jid, name = parts[1], parse_qs(url.query).get("name", [""])[0]
         try:
             length = int(self.headers.get("Content-Length", ""))
             start = int(self.headers.get("Upload-Offset", ""))
         except ValueError:
             return self._json(400, {"error": "Content-Length and Upload-Offset required"})
-        if length < 0 or length > MAX_CHUNK:
-            return self._json(413, {"error": f"chunk must be 0..{MAX_CHUNK} bytes"})
-        body = bytearray()
-        while len(body) < length:  # read it all first: a cut connection must not leave half a chunk
-            chunk = self.rfile.read(min(1 << 20, length - len(body)))
-            if not chunk:
-                return  # client went away; nothing was written
-            body += chunk
-        with self.store.lock:
-            job, have = self._upload_state(jid)
-            if job is None:
-                return self._json(404, {"error": "no such upload"})
+        job = self.store.read(jid)
+        want = self.store._json_file(jid, "manifest.json").get(name) if job else None
+        if want is None:
+            return self._json(404, {"error": "no such file in this scan"})
+        if job["status"] in ("queued", "running"):
+            return self._json(409, {"error": f"job is {job['status']}"})
+        size = want["size"]
+        if length < 0 or start < 0 or start + length > size:
+            return self._json(400, {"error": "bytes exceed the size in the manifest"})
+        key = jid + name
+        lock = self.store.file_lock(key)
+        if not lock.acquire(blocking=False):
+            # The same client coming back after its connection died (a phone that lost signal, an app
+            # that was killed) while the server still waits on the dead socket: the newest request wins.
+            # Whatever the old one stored is a valid prefix, and it never gets to write again.
+            old = self.store.writers.get(key)
+            if old is not None:
+                try:
+                    old.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+            if not lock.acquire(timeout=5):
+                return self._json(409, {"error": "this file is being received by another request"})
+        self.store.writers[key] = self.connection
+        try:
+            if self.store._json_file(jid, "done.json").get(name) == want:  # already complete: idempotent
+                return self._json(200, {"offset": size, "complete": True, "missing": len(self.store.sync_state(jid)["missing"])})
+            part = self.store.part_path(jid, name)
+            have = part.stat().st_size if part.exists() else 0
             if start != have:
                 return self._json(409, {"error": "offset mismatch", "offset": have})
-            if have + length > job["size"]:
-                return self._json(400, {"error": "chunk exceeds declared size"})
-            part = self.store.dir(jid) / "scan.zip.part"
-            with open(part, "ab") as f:
-                f.write(body)
+            if self.store.free_bytes() < length + (1 << 20):
+                return self._json(507, {"error": "the server is low on disk space; free some space or ask the operator"})
+            part.parent.mkdir(exist_ok=True)
+            left = length
+            try:
+                with open(part, "ab") as f:
+                    while left:
+                        chunk = self.rfile.read1(min(1 << 20, left))  # whatever has arrived, so a cut keeps every byte received
+                        if not chunk:
+                            return  # client went away: the bytes so far are a valid prefix
+                        f.write(chunk)
+                        f.flush()  # visible to a resume check even while the upload is still going
+                        left -= len(chunk)
+            except OSError:
+                return
             have += length
-            if have < job["size"]:
-                return self._json(200, {"offset": have})
-            final = self.store.dir(jid) / "scan.zip"
-            part.replace(final)
-        err = check_zip(final)
-        if err:
-            shutil.rmtree(self.store.dir(jid), ignore_errors=True)
-            return self._json(400, {"error": err})
-        self.store.enqueue(jid)
-        self._json(200, {"offset": have, "complete": True, "id": jid})
+            if have < size:
+                self.store.write(jid, touched=time.time())
+                return self._json(200, {"offset": have, "complete": False})
+            h = hashlib.sha256()
+            with open(part, "rb") as f:
+                for block in iter(lambda: f.read(1 << 20), b""):
+                    h.update(block)
+            if h.hexdigest() != want["sha256"]:
+                part.unlink(missing_ok=True)
+                return self._json(422, {"error": "checksum mismatch: send the file again", "offset": 0})
+            dest = self.store.scan_dir(jid) / name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            part.replace(dest)  # atomic: the pipeline never sees half a photo
+            with self.store.file_lock(jid):
+                done = self.store._json_file(jid, "done.json")
+                done[name] = want
+                self.store._save_json(jid, "done.json", done)
+            self.store.write(jid, touched=time.time())
+            return self._json(200, {"offset": size, "complete": True, "missing": len(self.store.sync_state(jid)["missing"])})
+        finally:
+            if self.store.writers.get(key) is self.connection:
+                del self.store.writers[key]
+            lock.release()
 
     def do_DELETE(self):
         parts = [p for p in urlparse(self.path).path.split("/") if p]
@@ -480,72 +628,98 @@ class Handler(BaseHTTPRequestHandler):
         shutil.rmtree(self.store.dir(parts[1]), ignore_errors=True)
         self._json(200, {"deleted": parts[1]})
 
-    def _create_upload(self, url):
-        q = parse_qs(url.query)
-        quality = q.get("quality", ["medium"])[0]
+    def _read_manifest(self):
+        """Parse and validate the JSON manifest in the request body. Returns (files, error_response)."""
         try:
-            size = int(q.get("size", [""])[0])
+            length = int(self.headers.get("Content-Length", ""))
         except ValueError:
-            return self._json(400, {"error": "size (bytes) required"})
-        if quality not in QUALITIES:
-            return self._json(400, {"error": f"quality must be one of {QUALITIES}"})
-        if size <= 0 or size > self.max_upload:
-            return self._json(413, {"error": f"upload must be 1..{self.max_upload} bytes"})
-        jid = self.store.new_job(quality)
-        self.store.write(jid, size=size, resumable=True)
-        self._json(201, {"id": jid, "offset": 0})
+            return None, (411, {"error": "Content-Length required"})
+        if length <= 0 or length > MAX_MANIFEST_BYTES:
+            return None, (413, {"error": f"manifest must be 1..{MAX_MANIFEST_BYTES} bytes"})
+        try:
+            doc = json.loads(self.rfile.read(length))
+            entries = doc["files"]
+            assert isinstance(entries, list)
+        except (ValueError, KeyError, TypeError, AssertionError):
+            return None, (400, {"error": 'manifest must be {"files": [{"name", "size", "sha256"}, ...]}'})
+        if len(entries) > MAX_FILES:
+            return None, (413, {"error": f"at most {MAX_FILES} files per scan"})
+        files = {}
+        for e in entries:
+            try:
+                name, size, sha = e["name"], e["size"], e["sha256"]
+            except (KeyError, TypeError):
+                return None, (400, {"error": "each file needs name, size and sha256"})
+            if not isinstance(name, str) or not NAME_RE.match(name):
+                return None, (400, {"error": f"file name not allowed: {str(name)[:60]!r}"})
+            if not isinstance(size, int) or isinstance(size, bool) or size <= 0:
+                return None, (400, {"error": f"bad size for {name}"})
+            if size > MAX_FILE_BYTES:
+                return None, (413, {"error": f"{name} is larger than {MAX_FILE_BYTES} bytes"})
+            if not isinstance(sha, str) or not SHA_RE.match(sha):
+                return None, (400, {"error": f"sha256 must be 64 lowercase hex characters ({name})"})
+            if name in files:
+                return None, (400, {"error": f"{name} is listed twice"})
+            files[name] = {"size": size, "sha256": sha}
+        if not any(n.startswith("images/") for n in files):
+            return None, (400, {"error": "the scan has no photos"})
+        if sum(m["size"] for m in files.values()) > self.max_upload:
+            return None, (413, {"error": f"a scan can be at most {self.max_upload} bytes"})
+        return files, None
+
+    def _sync_reply(self, jid, code, st):
+        self._json(code, {"id": jid, **st})
 
     def do_POST(self):
         url = urlparse(self.path)
-        if url.path.rstrip("/") == "/uploads":
-            if not self._authed():
-                return self._json(401, {"error": "unauthorized"})
-            return self._create_upload(url)
+        if not self._authed():
+            return self._json(401, {"error": "unauthorized"})
+        q = parse_qs(url.query)
+        if url.path.rstrip("/") == "/scans":
+            quality = q.get("quality", ["medium"])[0]
+            if quality not in QUALITIES:
+                return self._json(400, {"error": f"quality must be one of {QUALITIES}"})
+            files, err = self._read_manifest()
+            if err:
+                return self._json(*err)
+            if self.store.free_bytes() < sum(m["size"] for m in files.values()) * FREE_MARGIN:
+                return self._json(507, {"error": "the server is low on disk space; free some space or ask the operator"})
+            jid = self.store.new_job(quality)
+            return self._sync_reply(jid, 201, self.store.set_manifest(jid, files))
+        m = re.match(r"^/scans/([0-9a-f]{16})/(manifest|build)/?$", url.path)
+        if m:
+            jid, what = m.groups()
+            job = self.store.read(jid)
+            if not job:
+                return self._json(404, {"error": "no such job"})
+            if what == "build":
+                quality = q.get("quality", [None])[0]
+                if quality is not None and quality not in QUALITIES:
+                    return self._json(400, {"error": f"quality must be one of {QUALITIES}"})
+                err = self.store.prepare_build(jid, quality)
+                if err:
+                    return self._json(err.pop("code"), err)
+                return self._json(202, {"id": jid})
+            if job["status"] in ("queued", "running"):
+                return self._json(409, {"error": f"job is {job['status']}"})
+            files, err = self._read_manifest()
+            if err:
+                return self._json(*err)
+            have = self.store._json_file(jid, "done.json")
+            new_bytes = sum(m2["size"] for n, m2 in files.items() if have.get(n) != m2)
+            if self.store.free_bytes() < new_bytes * FREE_MARGIN:
+                return self._json(507, {"error": "the server is low on disk space; free some space or ask the operator"})
+            return self._sync_reply(jid, 200, self.store.set_manifest(jid, files))
         m = re.match(r"^/jobs/([0-9a-f]{16})/retry/?$", url.path)
         if m:
-            if not self._authed():
-                return self._json(401, {"error": "unauthorized"})
-            restart = parse_qs(url.query).get("restart", ["0"])[0] in ("1", "true")
+            restart = q.get("restart", ["0"])[0] in ("1", "true")
             err = self.store.retry(m.group(1), restart)
             if err == "no such job":
                 return self._json(404, {"error": err})
             if err:
                 return self._json(409, {"error": err})
             return self._json(202, {"id": m.group(1)})
-        if url.path.rstrip("/") != "/jobs":
-            return self._json(404, {"error": "not found"})
-        if not self._authed():
-            return self._json(401, {"error": "unauthorized"})
-        quality = parse_qs(url.query).get("quality", ["medium"])[0]
-        if quality not in QUALITIES:
-            return self._json(400, {"error": f"quality must be one of {QUALITIES}"})
-        try:
-            length = int(self.headers.get("Content-Length", ""))
-        except ValueError:
-            return self._json(411, {"error": "Content-Length required"})
-        if length <= 0 or length > self.max_upload:
-            return self._json(413, {"error": f"upload must be 1..{self.max_upload} bytes"})
-        if self.store.free_bytes() < length * FREE_MARGIN:
-            return self._json(507, {"error": "the server is low on disk space; free some space or ask the operator"})
-        jid = self.store.new_job(quality)
-        dest = self.store.dir(jid) / "scan.zip"
-        try:
-            left = length
-            with open(dest, "wb") as f:
-                while left:
-                    chunk = self.rfile.read(min(1 << 20, left))
-                    if not chunk:
-                        raise ConnectionError("upload ended early")
-                    f.write(chunk)
-                    left -= len(chunk)
-            err = check_zip(dest)
-        except (ConnectionError, OSError) as e:
-            err = f"upload failed: {e}"
-        if err:
-            shutil.rmtree(self.store.dir(jid), ignore_errors=True)
-            return self._json(400, {"error": err})
-        self.store.enqueue(jid)
-        self._json(202, {"id": jid})
+        self._json(404, {"error": "not found"})
 
 
 def make_server(host, port, data, pipeline, token=None, max_upload=2 << 30, retention_days=0):

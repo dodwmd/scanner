@@ -36,7 +36,7 @@ SpaceLevel spaceLevel(int? free) {
   return SpaceLevel.ok;
 }
 
-/// Room needed to build the upload zip next to the photos (stored, not compressed) plus slack.
+/// Room needed to build the export zip next to the photos (stored, not compressed) plus slack.
 int exportNeedBytes(int photoBytes) => (photoBytes * 1.05).ceil() + 30 * _mb;
 
 String formatBytes(int b) {

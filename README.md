@@ -3,7 +3,7 @@
 Android app (formerly "Scanner"; the repo and Dart package keep the old name) that photographs a space and turns the photos into a 3D model.
 
     pipeline/   photos (or app-exported zip) -> textured GLB (COLMAP + OpenMVS in a container)
-    server/     upload + job server (stdlib Python): zip in, GLB out, runs the pipeline
+    server/     job server (stdlib Python): photos synced one by one, GLB out, runs the pipeline
     app/        Flutter app: guided capture, per-photo metadata, zip export, upload + model download
     flake.nix   dev shells: default (Flutter + Android SDK), `.#emu` (adds emulator + API 35 image)
 
@@ -14,7 +14,8 @@ Android app (formerly "Scanner"; the repo and Dart package keep the old name) th
    the "hold steady" / blur hints), then tap the share icon on the scan to export a zip.
 2. Either upload straight from the app: run `server/server.py` on the machine with the pipeline image
    (`server/README.md`), tap the cloud icon in the app, enter the URL + token, then the upload icon on a scan.
-   Uploads are chunked and resumable (screen lock, Wi-Fi drop, app restart: tap upload again and it continues).
+   Photos are synced one file at a time, each checked by hash: only what the server lacks is sent, so a screen lock,
+   Wi-Fi drop or app restart continues where it stopped, and adding photos to a scan sends only the new ones.
    The cloud-download icon opens a server screen listing every job: view finished models, delete old ones.
    The list shows progress; when done, the model icon downloads the GLB and opens it in the in-app 3D viewer
    (orbit/zoom, share button; cached on the phone so it works offline afterwards).

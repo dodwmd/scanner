@@ -4,9 +4,9 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:archive/archive_io.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:scanner_app/cloud/client.dart';
+import 'package:scanner_app/cloud/sync.dart';
 
 void main() {
   final url = Platform.environment['SCANNER_TEST_URL'];
@@ -20,15 +20,16 @@ void main() {
   });
   tearDown(() => tmp.delete(recursive: true));
 
-  // A valid zip (the server checks for images) big enough for 3 chunks.
-  File makeZip() {
-    final f = File('${tmp.path}/s.zip');
-    final enc = ZipFileEncoder()..create(f.path, level: ZipFileEncoder.store);
-    enc.addArchiveFile(ArchiveFile('session.json', 2, utf8.encode('{}')));
-    final img = List.generate(9500000, (i) => i * 31 % 251);
-    enc.addArchiveFile(ArchiveFile('images/IMG_0001.jpg', img.length, img));
-    enc.closeSync();
-    return f;
+  ScannerClient client() => ScannerClient(CloudSettings(url: url!, token: token, quality: 'low'));
+
+  Directory makeScan(int n, {int bytes = 2500000}) {
+    final d = Directory('${tmp.path}/scan')..createSync();
+    Directory('${d.path}/images').createSync();
+    for (var i = 0; i < n; i++) {
+      File('${d.path}/images/IMG_${(i + 1).toString().padLeft(4, '0')}.jpg')
+          .writeAsBytesSync(List.generate(bytes, (k) => (k * 31 + i * 7) % 251));
+    }
+    return d;
   }
 
   Future<JobStatus> waitDone(ScannerClient c, String id) async {
@@ -40,9 +41,11 @@ void main() {
     fail('job never finished');
   }
 
-  test('upload end to end', skip: skip, () async {
-    final c = ScannerClient(CloudSettings(url: url!, token: token, quality: 'low'));
-    final id = await c.uploadResumable(makeZip());
+  test('sync, build, download, delete', skip: skip, () async {
+    final c = client();
+    final files = await scanFiles(makeScan(3), '{}');
+    final id = await c.syncScan(files);
+    await c.build(id);
     final job = await waitDone(c, id);
     expect(job.status, 'done', reason: job.error);
     final m = await c.downloadModel(id, File('${tmp.path}/m.glb'));
@@ -51,35 +54,45 @@ void main() {
     expect((await c.listJobs()).any((j) => j.id == id), false);
   });
 
-  test('resume a partly-uploaded file', skip: skip, () async {
-    final zip = makeZip();
-    final size = zip.lengthSync();
-    final c = ScannerClient(CloudSettings(url: url!, token: token, quality: 'low'));
-    // First attempt: create the upload and send one chunk by hand, then "die".
+  test('a photo cut half-way resumes; adding a photo sends only that photo', skip: skip, () async {
+    final c = client();
+    final dir = makeScan(2);
+    final files = await scanFiles(dir, '{}');
+    // First attempt by hand: create the job, send the note, and half of the first photo, then "die".
     final h = HttpClient();
-    Future<Map<String, dynamic>> call(String method, String path, [List<int>? body, Map<String, String>? hdr]) async {
+    Future<Map<String, dynamic>> call(String method, String path, List<int> body, [Map<String, String>? hdr]) async {
       final r = await h.openUrl(method, Uri.parse('$url$path'));
       if (token.isNotEmpty) r.headers.set('Authorization', 'Bearer $token');
       hdr?.forEach(r.headers.set);
-      if (body != null) {
-        r.contentLength = body.length;
-        r.add(body);
-      }
+      r.contentLength = body.length;
+      r.add(body);
       final resp = await r.close();
       return jsonDecode(await utf8.decodeStream(resp)) as Map<String, dynamic>;
     }
 
-    final created = await call('POST', '/uploads?quality=low&size=$size');
-    final id = created['id'] as String;
-    final first = zip.readAsBytesSync().sublist(0, ScannerClient.chunkSize);
-    expect((await call('PUT', '/uploads/$id', first, {'Upload-Offset': '0'}))['offset'], first.length);
+    final plan = await call('POST', '/scans?quality=low', utf8.encode(manifestJson(files)));
+    final id = plan['id'] as String;
+    final photo = files.last;
+    final bytes = await File('${dir.path}/${photo.name}').readAsBytes();
+    final half = bytes.length ~/ 2;
+    final r = await call('PUT', '/scans/$id/files?name=${photo.name}', bytes.sublist(0, half), {'Upload-Offset': '0'});
+    expect(r['offset'], half);
     h.close();
 
-    // Second attempt: resumes at 4 MB instead of starting over.
-    final got = await c.uploadResumable(zip, resumeId: id);
+    // Second attempt resumes into the same job.
+    final got = await c.syncScan(files, resumeId: id);
     expect(got, id);
-    final job = await waitDone(c, id);
-    expect(job.status, 'done', reason: job.error);
+    await c.build(id);
+    expect((await waitDone(c, id)).status, 'done');
+
+    // Add a photo and rebuild in the same job: the existing photos are not sent again.
+    File('${dir.path}/images/IMG_0003.jpg').writeAsBytesSync(List.generate(2500000, (k) => (k * 5) % 251));
+    final more = await scanFiles(dir, '{"more": true}');
+    var sent = 0;
+    await c.syncScan(more, resumeId: id, onProgress: (p) => sent = p.photosDone);
+    expect(sent, 3);
+    await c.build(id);
+    expect((await waitDone(c, id)).status, 'done');
     await c.deleteJob(id);
   });
 }

@@ -16,6 +16,9 @@ Format: date, decision, reason, status. "Needs user" = I proposed it, the owner 
 | 2026-12-16 | Domain and hosting: later. B-10 stays a launch blocker but is not worked on now | Owner decision | Decided |
 | 2026-12-16 | Play App Signing: later; keep the existing key as the upload key | Owner decision | Decided, no action |
 | 2026-12-16 | Dart package name stays `scanner_app`, repo stays `scanner` | Not user-visible; renaming churns every import for no benefit | Accepted |
+| 2026-12-16 | Photos reach the server one file at a time (manifest of name/size/sha256, server lists what is missing, per-file atomic PUT with resume, separate build call); the zip upload is removed, no old-server shim | Interrupted uploads lose at most one photo instead of restarting a zip; adding photos to a scan sends only the new ones; no zip copy on the phone (it doubled disk use); hashes make every file verifiable. Our own HTTP, not the rsync protocol: rsync needs a daemon/ssh account per user and cannot sit behind the same token and TLS proxy | Built (B-39). Servers older than api 3 are told to update |
+| 2026-12-16 | Rebuild is always a full reconstruction; no incremental SfM | Registering new photos into an existing COLMAP model is possible but fragile and untested here; a full run is correct and the stage cache still helps a retry of an unchanged scan | Accepted. Revisit with real timings |
+| 2026-12-16 | Keep "Export zip" and the pipeline CLI's zip input | Export is a user-facing share/desktop-tools feature, unrelated to uploading; the CLI zip is how people run the pipeline by hand | Accepted |
 
 ## Brand name: Meshwalk
 Meaning: you walk around a space and get a mesh. Short, one word, easy to say and spell, and it describes the

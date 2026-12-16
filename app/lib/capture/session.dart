@@ -115,6 +115,15 @@ class CaptureSession {
 
   /// Written to a temp file and renamed, so a crash or a full disk mid-write
   /// can never leave a half-written session.json that hides the photos.
+  /// The session.json the server gets: what reconstruction reads (photos, headings, sharpness) and
+  /// nothing about the phone-side bookkeeping, so it only changes when the photos do.
+  String uploadJson() => const JsonEncoder.withIndent(' ').convert({
+        'version': 1,
+        'name': name,
+        'created': created.toUtc().toIso8601String(),
+        'photos': photos.map((p) => p.toJson()).toList(),
+      });
+
   Future<void> save() async {
     final tmp = File('${_jsonFile.path}.tmp');
     await tmp.writeAsString(

@@ -1,6 +1,6 @@
 # Scan server
 
-Receives scan zips from the app, runs `pipeline/reconstruct.py` on them one at a
+Receives a scan's photos from the app one file at a time, runs `pipeline/reconstruct.py` on them one at a
 time, and serves the resulting GLB. Standard library only (Python 3.10+), no pip.
 
 ```bash
@@ -10,10 +10,11 @@ SCANNER_HOST=0.0.0.0 python3 server/server.py  # needs docker + the scanner-pipe
 
 | Route | |
 |---|---|
-| `POST /uploads?quality=…&size=N` | start a **resumable** upload → `201 {"id","offset":0}` |
-| `PUT /uploads/<id>` + `Upload-Offset: K` | send bytes K… (≤ 32 MB) → `{"offset"}`; at `offset == size` the job is queued. Wrong K → `409 {"offset"}` |
-| `GET /uploads/<id>` | `{"offset","size"}`: how much the server has, to resume after a drop |
-| `POST /jobs?quality=low\|medium\|high` | single-shot upload, body = scan zip → `202 {"id"}` (no resume) |
+| `POST /scans?quality=…` | body = manifest `{"files":[{"name","size","sha256"}]}` (`session.json` + `images/IMG_0001.jpg`...) → `201 {"id","missing":[…],"bytes_missing"}`: the files the server still lacks |
+| `POST /scans/<id>/manifest` | same body → `200` same shape. Replaces the wanted set: photos removed on the phone are deleted, changed ones re-requested (not while queued/running) |
+| `GET /scans/<id>/files?name=N` | `{"offset","size"}`: bytes of file N the server holds, to resume after a drop |
+| `PUT /scans/<id>/files?name=N` + `Upload-Offset: K` | send bytes K… of one file → `{"offset","complete"}`. Written to a temp file, size and sha256 checked, then renamed into place. Wrong K → `409 {"offset"}`, wrong hash → `422` |
+| `POST /scans/<id>/build[?quality=…]` | start reconstruction (always a full run) → `202`; `409 {"missing"}` if any file has not arrived |
 | `POST /jobs/<id>/retry[?restart=1]` | re-queue a failed job: continues from the last finished stage, or from scratch with `restart=1` |
 | `DELETE /jobs/<id>` | remove a job and its files (not while running) |
 | `GET /jobs`, `GET /jobs/<id>` | status: `queued` `running` `done` `failed` (+ `stage`, `error`) |
@@ -28,7 +29,7 @@ Env: `SCANNER_DATA` (default `server/data`), `SCANNER_PORT` (8080), `SCANNER_HOS
   deleted when a job finishes.
 - No TLS: put it behind a reverse proxy (Caddy/nginx) for anything beyond a trusted LAN.
   The app allows plain HTTP so a LAN server works, but then the token travels in clear.
-- Partial resumable uploads are kept across restarts and dropped after 24 h. Finished jobs are
+- A scan that was never built is kept across restarts and dropped after 24 h without activity; photos already received are never re-sent. Finished jobs are
   never pruned automatically; delete them from the app's server screen or with `DELETE /jobs/<id>`.
 
 ```bash

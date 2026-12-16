@@ -2,11 +2,12 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../cloud/client.dart';
+import '../cloud/sync.dart';
 import '../viewer/model_page.dart';
-import 'export.dart';
 import 'guidance.dart';
 import 'orientation.dart';
 import 'session.dart';
@@ -64,18 +65,26 @@ Future<void> runCoverageCheck(
   String? jobId;
   String? error;
   JobStatus? done;
+  Directory? tmpDir;
   await WakelockPlus.enable();
   try {
-    final zip = await exportSessionZip(
-      s,
+    // Small copies of the photos go to a throwaway job; the originals are never touched.
+    final base = await getTemporaryDirectory();
+    tmpDir = await Directory('${base.path}/check_${DateTime.now().microsecondsSinceEpoch}').create(recursive: true);
+    await shrinkSessionTo(
+      s.dir.path,
+      tmpDir.path,
       maxEdge: checkPhotoEdge,
       onProgress: (d, t) => progress.value = 'Preparing photos $d of $t…',
     );
-    jobId = await client.uploadResumable(
-      zip,
+    // session.json for the server is the clean upload copy, not the phone's bookkeeping file.
+    final files = await scanFiles(tmpDir, s.uploadJson());
+    jobId = await client.syncScan(
+      files,
       quality: 'check',
-      onProgress: (p) => progress.value = 'Uploading ${(p * 100).round()}%',
+      onProgress: (p) => progress.value = 'Sending ${p.photosDone} of ${p.photosTotal} photos',
     );
+    await client.build(jobId, quality: 'check', files: files);
     progress.value = 'Building a rough model…';
     var lost = 0;
     while (!cancelled) {
@@ -128,6 +137,9 @@ Future<void> runCoverageCheck(
     error = '$e';
   } finally {
     await WakelockPlus.disable();
+    try {
+      await tmpDir?.delete(recursive: true); // the shrunk copies are throwaway
+    } catch (_) {}
     // The coarse model is throwaway: don't leave it on the server.
     if (jobId != null) {
       try {

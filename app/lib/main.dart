@@ -14,6 +14,7 @@ import 'cloud/progress.dart';
 import 'cloud/report.dart';
 import 'cloud/retry.dart';
 import 'cloud/server_page.dart';
+import 'cloud/sync.dart';
 import 'about_page.dart';
 import 'notify/notifier.dart';
 import 'notify/watcher.dart';
@@ -56,7 +57,7 @@ class _ScansPageState extends State<ScansPage> with WidgetsBindingObserver {
   List<CaptureSession>? _sessions;
   CloudSettings _settings = const CloudSettings();
   final Map<String, JobStatus> _jobs = {}; // by job id
-  final Map<String, double> _uploading = {}; // by session dir, 0..1
+  final Map<String, SyncProgress> _uploading = {}; // by session dir
   final Map<String, int> _sizes = {}; // photo bytes by session dir
   final Set<String> _unreachable = {}; // job ids whose last poll hit a network error
   Timer? _poll;
@@ -67,7 +68,7 @@ class _ScansPageState extends State<ScansPage> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    purgeExports(); // old upload/share zips are copies of the photos; do not keep them
+    purgeExports(); // old export zips are copies of the photos; do not keep them
     _init();
     _poll = Timer.periodic(const Duration(seconds: 5), (_) => _refreshJobs());
   }
@@ -361,35 +362,38 @@ class _ScansPageState extends State<ScansPage> with WidgetsBindingObserver {
     );
   }
 
-  /// Building the upload makes a temporary copy of the photos; say so up front if there is no room for it.
-  Future<bool> _enoughSpaceToZip(CaptureSession s) async {
+  /// Exporting a zip makes a temporary copy of the photos; say so up front if there is no room for it.
+  Future<bool> _enoughSpaceToExport(CaptureSession s) async {
     final free = await freeBytes(s.dir.path);
     if (free == null) return true;
     final need = exportNeedBytes(await sessionBytes(s));
     if (free >= need) return true;
-    _snack('Not enough free space to prepare the upload: it needs about ${formatBytes(need)} and '
+    _snack('Not enough free space to prepare the zip: it needs about ${formatBytes(need)} and '
         '${formatBytes(free)} is free. Delete something and try again. Your photos are safe.');
     return false;
   }
 
   Future<void> _upload(CaptureSession s) async {
-    final oldJob = s.jobId;
-    final oldDone = oldJob != null && _jobs[oldJob]?.status == 'done';
     if (!_settings.configured) {
       await _editSettings();
       if (!_settings.configured) return;
     }
     final key = s.dir.path;
-    setState(() => _uploading[key] = 0);
+    setState(() => _uploading[key] = const SyncProgress(checking: true));
     // A sleeping screen drops the connection mid-upload.
     await WakelockPlus.enable();
     try {
-      if (!await _enoughSpaceToZip(s)) return;
-      final zip = await exportSessionZip(s);
-      // If this scan has an unfinished upload on the server, continue it; the
-      // client falls back to a fresh upload when that id is gone or finished.
-      await ScannerClient(_settings).uploadResumable(
-        zip,
+      final client = ScannerClient(_settings);
+      final files = await sessionFiles(
+        s,
+        onHashed: (d, t) {
+          if (mounted) setState(() => _uploading[key] = SyncProgress(checking: true, photosDone: d, photosTotal: t));
+        },
+      );
+      // Only what the server lacks is sent. The same job is reused (an interrupted upload, or more
+      // photos for a scan that was already built); a new one is made if it is gone.
+      final id = await client.syncScan(
+        files,
         resumeId: s.jobId,
         onCreated: (id) async {
           s.jobId = id; // remembered at once so a crash/restart can resume
@@ -399,22 +403,11 @@ class _ScansPageState extends State<ScansPage> with WidgetsBindingObserver {
           if (mounted) setState(() => _uploading[key] = p);
         },
       );
-      try {
-        await zip.delete(); // the copy is no longer needed once the server has it
-      } catch (_) {}
+      await client.build(id, quality: _settings.quality, files: files);
       s.uploadedPhotos = s.photos.length;
       await s.save();
-      if (oldDone && s.jobId != oldJob) {
-        // a rebuild replaces the earlier model; free its space on the server (best effort)
-        try {
-          await ScannerClient(_settings).deleteJob(oldJob);
-        } on Object {
-          // not fatal: it shows up under "Models on the server"
-        }
-      }
       _snack('Uploaded. The server is processing it.');
-      final id = s.jobId;
-      if (id != null) await _watchForReady(id);
+      await _watchForReady(id);
       await _reload();
     } on CloudException catch (e) {
       _snack('Upload interrupted: ${e.message.replaceAll(RegExp(r'\.$'), '')}. Tap upload to resume.');
@@ -487,7 +480,7 @@ class _ScansPageState extends State<ScansPage> with WidgetsBindingObserver {
 
   Future<void> _export(CaptureSession s) async {
     final messenger = ScaffoldMessenger.of(context);
-    if (!await _enoughSpaceToZip(s)) return;
+    if (!await _enoughSpaceToExport(s)) return;
     messenger.showSnackBar(const SnackBar(content: Text('Preparing zip…')));
     try {
       final f = await exportSessionZip(s);
@@ -555,8 +548,16 @@ class _ScansPageState extends State<ScansPage> with WidgetsBindingObserver {
   }
 
   /// Colour + short text for the scan's server state.
-  (String, Color, bool) _state(CaptureSession s, JobStatus? job, double? up) {
-    if (up != null) return ('Uploading ${(up * 100).round()}%', Palette.accent, true);
+  (String, Color, bool) _state(CaptureSession s, JobStatus? job, SyncProgress? up) {
+    if (up != null) {
+      return (
+        up.checking
+            ? 'Checking photos'
+            : 'Sending ${up.photosDone} of ${up.photosTotal} photos',
+        Palette.accent,
+        true,
+      );
+    }
     final id = s.jobId;
     if (id != null && _unreachable.contains(id)) {
       return ('Server unreachable, retrying', Palette.warn, true);
@@ -567,7 +568,11 @@ class _ScansPageState extends State<ScansPage> with WidgetsBindingObserver {
     return switch (job.status) {
       'done' => (s.newSinceUpload > 0 ? 'Model ready · ${s.newSinceUpload} new photos' : 'Model ready', Palette.accent, false),
       'failed' => ('Failed', Palette.bad, false),
-      'uploading' => ('Upload paused', Palette.warn, false),
+      'uploading' => (
+        job.photosTotal == null ? 'Upload paused' : 'Upload paused · ${job.photosHave} of ${job.photosTotal} photos',
+        Palette.warn,
+        false,
+      ),
       'gone' => ('Not on the server any more', Palette.warn, false),
       'queued' => ('Queued', Palette.warn, true),
       _ => (stageInfo(job.stage) == null ? 'Processing' : 'Building · step ${stageInfo(job.stage)!.step} of ${stageInfo(job.stage)!.of}', Palette.accent, true),
@@ -644,8 +649,13 @@ class _ScansPageState extends State<ScansPage> with WidgetsBindingObserver {
                   const SizedBox(height: 8),
                   ClipRRect(
                     borderRadius: BorderRadius.circular(4),
-                    child: LinearProgressIndicator(value: up, minHeight: 4),
+                    child: LinearProgressIndicator(value: up.checking ? null : up.fraction, minHeight: 4),
                   ),
+                  if (!up.checking && up.bytesTotal > 0) ...[
+                    const SizedBox(height: 4),
+                    Text('${formatBytes(up.bytesDone)} of ${formatBytes(up.bytesTotal)}',
+                        style: Theme.of(context).textTheme.labelSmall),
+                  ],
                 ],
               ]),
             ),

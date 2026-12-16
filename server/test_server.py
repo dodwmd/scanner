@@ -1,4 +1,4 @@
-import io, json, os, subprocess, sys, tempfile, textwrap, threading, time, unittest, urllib.error, urllib.request, zipfile
+import hashlib, http.client, json, os, subprocess, sys, tempfile, textwrap, threading, time, unittest, urllib.error, urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -11,6 +11,8 @@ STUB_OK = textwrap.dedent("""
     print("[00:00:00] $ colmap mapper --database_path x", flush=True)
     work.mkdir(parents=True, exist_ok=True)
     (work / "mvs").mkdir()
+    import os
+    (work / "inputs.txt").write_text(",".join(sorted(os.listdir(zp))) + ("+session" if (Path(zp).parent / "session.json").exists() else ""))
     (work / "model.glb").write_bytes(b"glTF-stub")
     (work / "preview.png").write_bytes(b"png")
     if "check" not in sys.argv:
@@ -24,13 +26,32 @@ STUB_OK = textwrap.dedent("""
 STUB_FAIL = "import sys\nprint('\\nFAILED: ReconstructMesh exited with code 1.')\nsys.exit(1)\n"
 
 
-def make_zip(images=True):
-    b = io.BytesIO()
-    with zipfile.ZipFile(b, "w") as z:
-        z.writestr("session.json", "{}")
-        if images:
-            z.writestr("images/IMG_0001.jpg", b"\xff\xd8\xff")
-    return b.getvalue()
+def sha(b):
+    return hashlib.sha256(b).hexdigest()
+
+
+def make_files(n=1, tag=0):
+    """A tiny scan: session.json plus n photos (different bytes each)."""
+    files = {"session.json": b"{}"}
+    for i in range(n):
+        files[f"images/IMG_{i + 1:04d}.jpg"] = b"\xff\xd8\xff" + bytes([i, tag]) * 40
+    return files
+
+
+def manifest(files):
+    return json.dumps({"files": [{"name": n, "size": len(b), "sha256": sha(b)} for n, b in sorted(files.items())]}).encode()
+
+
+def seed_files(store, jid, files):
+    """Put a complete scan on disk the way a finished sync leaves it."""
+    store.set_manifest(jid, {n: {"size": len(b), "sha256": sha(b)} for n, b in files.items()})
+    done = {}
+    for n, b in files.items():
+        p = store.scan_dir(jid) / n
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b)
+        done[n] = {"size": len(b), "sha256": sha(b)}
+    store._save_json(jid, "done.json", done)
 
 
 class Base(unittest.TestCase):
@@ -66,120 +87,391 @@ class Base(unittest.TestCase):
             time.sleep(0.1)
         self.fail(f"job stuck: {j}")
 
+    # ---- sync helpers
+    def create(self, files, quality="low", headers=None, body=None):
+        code, b = self.req(f"/scans?quality={quality}", "POST", body if body is not None else manifest(files), headers)
+        return code, json.loads(b)
+
+    def put_file(self, jid, name, data, offset=0, n=None, headers=None):
+        chunk = data[offset:] if n is None else data[offset:offset + n]
+        h = {"Upload-Offset": str(offset), **(headers or {})}
+        code, b = self.req(f"/scans/{jid}/files?name={name}", "PUT", chunk, h)
+        return code, json.loads(b)
+
+    def upload_missing(self, jid, files, missing, headers=None):
+        for n in missing:
+            code, r = self.put_file(jid, n, files[n], headers=headers)
+            self.assertEqual((code, r["complete"]), (200, True), r)
+
+    def sync(self, files, quality="low", headers=None):
+        """Create the job, send every file, build; returns the job id."""
+        code, r = self.create(files, quality, headers)
+        self.assertEqual(code, 201, r)
+        self.upload_missing(r["id"], files, r["missing"], headers)
+        code, b = self.req(f"/scans/{r['id']}/build", "POST", None, headers)
+        self.assertEqual(code, 202, b)
+        return r["id"]
+
+    def scan_path(self, jid, name=""):
+        return Path(self.tmp.name) / "data" / jid / "scan" / name
+
 
 class Flow(Base):
-    def test_upload_to_model(self):
-        code, b = self.req("/jobs?quality=low", "POST", make_zip())
-        self.assertEqual(code, 202)
-        jid = json.loads(b)["id"]
+    def test_sync_to_model(self):
+        jid = self.sync(make_files(2))
         j = self.wait(jid, {"done", "failed"})
         self.assertEqual(j["status"], "done", j)
         self.assertEqual(self.req(f"/jobs/{jid}/model.glb")[1], b"glTF-stub")
         self.assertEqual(self.req(f"/jobs/{jid}/preview.png")[0], 200)
         self.assertFalse((Path(self.tmp.name) / "data" / jid / "work" / "mvs").exists())
         self.assertEqual(len(json.loads(self.req("/jobs")[1])), 1)
+        # the pipeline got the photos folder, with session.json next to it
+        inputs = (Path(self.tmp.name) / "data" / jid / "work" / "inputs.txt").read_text()
+        self.assertEqual(inputs, "IMG_0001.jpg,IMG_0002.jpg+session")
 
     def test_small_model_and_report(self):
-        _, b = self.req("/jobs?quality=low", "POST", make_zip())
-        jid = json.loads(b)["id"]
+        jid = self.sync(make_files())
         j = self.wait(jid, {"done"})
         self.assertEqual(j["small_size"], len(b"glTF-small"))
         self.assertEqual(j["report"]["used"], 8)
         self.assertEqual(self.req(f"/jobs/{jid}/model_small.glb")[1], b"glTF-small")
         self.assertEqual(j["obj_size"], 6)
         self.assertEqual(self.req(f"/jobs/{jid}/model_obj.zip")[1], b"PK-obj")
-        _, b = self.req("/jobs?quality=check", "POST", make_zip())
-        jid = json.loads(b)["id"]
+        jid = self.sync(make_files(), "check")
         self.assertIsNone(self.wait(jid, {"done"}).get("small_size"))
         self.assertEqual(self.req(f"/jobs/{jid}/model_small.glb")[0], 404)
         self.assertEqual(self.req(f"/jobs/{jid}/model_obj.zip")[0], 404)
 
     def test_check_quality_reports_coverage(self):
-        code, b = self.req("/jobs?quality=check", "POST", make_zip())
-        self.assertEqual(code, 202)
-        j = self.wait(json.loads(b)["id"], {"done", "failed"})
+        j = self.wait(self.sync(make_files(), "check"), {"done", "failed"})
         self.assertEqual(j["status"], "done", j)
         self.assertEqual(j["coverage"]["gap_pct"], 8.0)
-        code, b = self.req("/jobs?quality=low", "POST", make_zip())
-        self.assertIsNone(self.wait(json.loads(b)["id"], {"done"}).get("coverage"))
-
-    def test_bad_inputs(self):
-        self.assertEqual(self.req("/jobs", "POST", b"not a zip")[0], 400)
-        self.assertEqual(self.req("/jobs", "POST", make_zip(images=False))[0], 400)
-        self.assertEqual(self.req("/jobs?quality=ultra", "POST", make_zip())[0], 400)
-        self.assertEqual(self.req("/jobs", "POST", b"x" * 20_000)[0], 413)
-        self.assertEqual(self.req("/jobs/../../etc/passwd")[0], 404)
-        self.assertEqual(self.req("/jobs/0123456789abcdef")[0], 404)
-        self.assertEqual(self.req("/jobs")[1], b"[]")  # rejected uploads leave nothing behind
+        self.assertIsNone(self.wait(self.sync(make_files(), "low"), {"done"}).get("coverage"))
 
     def test_model_before_done(self):
         jid = self.srv.RequestHandlerClass.store.new_job("low")
         self.assertEqual(self.req(f"/jobs/{jid}/model.glb")[0], 409)
 
-
-class Resumable(Base):
-    def start(self, data, quality="low"):
-        code, b = self.req(f"/uploads?quality={quality}&size={len(data)}", "POST")
-        self.assertEqual(code, 201)
-        return json.loads(b)["id"]
-
-    def put(self, jid, data, offset, n):
-        return self.req(f"/uploads/{jid}", "PUT", data[offset:offset + n], {"Upload-Offset": str(offset)})
-
-    def test_chunked_upload_to_model(self):
-        data = make_zip()
-        jid = self.start(data)
-        mid = len(data) // 2
-        self.assertEqual(json.loads(self.put(jid, data, 0, mid)[1]), {"offset": mid})
-        self.assertEqual(json.loads(self.req(f"/uploads/{jid}")[1]), {"offset": mid, "size": len(data)})
-        self.assertEqual(json.loads(self.req(f"/jobs/{jid}")[1])["status"], "uploading")
-        code, b = self.put(jid, data, mid, len(data) - mid)
-        self.assertEqual((code, json.loads(b)["complete"]), (200, True))
-        self.assertEqual(self.wait(jid, {"done", "failed"})["status"], "done")
-        self.assertEqual(self.req(f"/jobs/{jid}/model.glb")[1], b"glTF-stub")
-
-    def test_offset_mismatch_reports_real_offset(self):
-        data = make_zip()
-        jid = self.start(data)
-        self.put(jid, data, 0, 10)
-        code, b = self.put(jid, data, 0, 10)  # client thinks nothing arrived
-        self.assertEqual((code, json.loads(b)["offset"]), (409, 10))
-        code, b = self.put(jid, data, 20, 5)  # gap
-        self.assertEqual((code, json.loads(b)["offset"]), (409, 10))
-        self.assertEqual(json.loads(self.put(jid, data, 10, 5)[1]), {"offset": 15})
-
-    def test_survives_server_restart(self):
-        data = make_zip()
-        jid = self.start(data)
-        self.put(jid, data, 0, 20)
-        store2 = server.Store(Path(self.tmp.name) / "data", Path(self.tmp.name) / "p.py")
-        self.assertEqual(store2.read(jid)["status"], "uploading")  # partial upload kept
-        self.assertEqual((store2.dir(jid) / "scan.zip.part").stat().st_size, 20)
-
-    def test_rejections(self):
-        data = make_zip()
-        self.assertEqual(self.req("/uploads?size=abc", "POST")[0], 400)
-        self.assertEqual(self.req("/uploads?size=999999", "POST")[0], 413)  # over max_upload
-        self.assertEqual(self.req("/uploads?size=10&quality=x", "POST")[0], 400)
-        jid = self.start(data)
-        self.assertEqual(self.put(jid, data + b"x" * 5, 0, len(data) + 5)[0], 400)  # exceeds declared size
+    def test_the_zip_upload_is_gone(self):
+        self.assertEqual(self.req("/jobs?quality=low", "POST", b"PK\x03\x04")[0], 404)
+        self.assertEqual(self.req("/uploads?quality=low&size=10", "POST")[0], 404)
         self.assertEqual(self.req("/uploads/0123456789abcdef")[0], 404)
-        bad = b"not a zip at all"
-        jid2 = self.start(bad)
-        self.assertEqual(self.put(jid2, bad, 0, len(bad))[0], 400)
-        self.assertEqual(self.req(f"/jobs/{jid2}")[0], 404)  # bad zip leaves nothing behind
 
-    def test_stale_partial_upload_dropped_on_restart(self):
-        data = make_zip()
-        jid = self.start(data)
-        self.srv.RequestHandlerClass.store.write(jid, created=time.time() - 2 * server.UPLOAD_TTL)
+
+class Manifest(Base):
+    def rejected(self, body, code, quality="low"):
+        c, r = self.create(None, quality, body=body)
+        self.assertEqual(c, code, r)
+        self.assertEqual(self.req("/jobs")[1], b"[]")  # a rejected manifest leaves nothing behind
+
+    def one(self, **kw):
+        e = {"name": "images/IMG_0001.jpg", "size": 10, "sha256": "a" * 64, **kw}
+        return json.dumps({"files": [e]}).encode()
+
+    def test_invalid_manifests(self):
+        self.rejected(b"not json", 400)
+        self.rejected(b"{}", 400)
+        self.rejected(b'{"files": "x"}', 400)
+        self.rejected(b'{"files": [5]}', 400)
+        self.rejected(b'{"files": []}', 400)  # no photos
+        self.rejected(manifest({"session.json": b"{}"}), 400)  # no photos
+        self.rejected(manifest(make_files()), 400, quality="ultra")
+        self.rejected(self.one(size=0), 400)
+        self.rejected(self.one(size=-1), 400)
+        self.rejected(self.one(size="10"), 400)
+        self.rejected(self.one(size=True), 400)
+        self.rejected(self.one(sha256="XYZ"), 400)
+        self.rejected(self.one(sha256="A" * 64), 400)  # lowercase hex only
+
+    def test_file_names_cannot_escape_the_scan(self):
+        for bad in ["../x.jpg", "images/../../etc/passwd", "images/../x.jpg", "/etc/passwd", "/images/a.jpg", "images//a.jpg",
+                    "images/a/b.jpg", "images/.hidden.jpg", "images/..jpg", "images/a.txt", "images/a.jpg ", "images\\a.jpg",
+                    "images/a.jpg\x00.png", "SESSION.JSON", "session.json/x", "scan/session.json", "images/" + "a" * 120 + ".jpg",
+                    "images/a.JPG.exe", ""]:
+            self.rejected(self.one(name=bad), 400)
+        c, r = self.create({"images/Ok-1_a.b.JPG": b"x" * 5, "images/p.png": b"y" * 5})
+        self.assertEqual(c, 201, r)
+
+    def test_duplicates_and_limits(self):
+        e = json.loads(self.one())["files"][0]
+        self.rejected(json.dumps({"files": [e, e]}).encode(), 400)
+        many = [{"name": f"images/{i}.jpg", "size": 1, "sha256": "a" * 64} for i in range(server.MAX_FILES + 1)]
+        self.rejected(json.dumps({"files": many}).encode(), 413)
+        self.rejected(self.one(size=server.MAX_FILE_BYTES + 1), 413)
+        self.rejected(self.one(size=10_001), 413)  # over this server's max upload (10 kB in tests)
+        big = {"files": [{"name": f"images/{i}.jpg", "size": 3000, "sha256": "a" * 64} for i in range(4)]}
+        self.rejected(json.dumps(big).encode(), 413)  # total over max upload
+        self.rejected(b"x" * (server.MAX_MANIFEST_BYTES + 1), 413)
+
+
+class Sync(Base):
+    def test_create_lists_everything_missing_then_only_what_is_left(self):
+        files = make_files(3)
+        c, r = self.create(files)
+        self.assertEqual(c, 201)
+        self.assertEqual(sorted(r["missing"]), sorted(files))
+        self.assertEqual((r["have"], r["total"]), (0, 4))
+        self.assertEqual(r["bytes_missing"], sum(len(b) for b in files.values()))
+        jid = r["id"]
+        self.upload_missing(jid, files, ["session.json", "images/IMG_0002.jpg"])
+        c, again = self.req(f"/scans/{jid}/manifest", "POST", manifest(files))
+        again = json.loads(again)
+        self.assertEqual(c, 200)
+        self.assertEqual(again["missing"], ["images/IMG_0001.jpg", "images/IMG_0003.jpg"])
+        self.assertEqual(again["have"], 2)
+        self.assertEqual(self.scan_path(jid, "images/IMG_0002.jpg").read_bytes(), files["images/IMG_0002.jpg"])
+
+    def test_partial_upload_then_resume(self):
+        files = make_files()
+        name = "images/IMG_0001.jpg"
+        data = files[name]
+        jid = self.create(files)[1]["id"]
+        code, r = self.put_file(jid, name, data, 0, 30)
+        self.assertEqual((code, r), (200, {"offset": 30, "complete": False}))
+        self.assertFalse(self.scan_path(jid, name).exists())  # nothing in place until it is whole and verified
+        self.assertEqual(json.loads(self.req(f"/scans/{jid}/files?name={name}")[1]), {"offset": 30, "size": len(data)})
+        code, r = self.put_file(jid, name, data, 0, 10)  # client thinks nothing arrived
+        self.assertEqual((code, r["offset"]), (409, 30))
+        code, r = self.put_file(jid, name, data, 50, 5)  # gap
+        self.assertEqual((code, r["offset"]), (409, 30))
+        code, r = self.put_file(jid, name, data, 30)
+        self.assertEqual((code, r["complete"]), (200, True))
+        self.assertEqual(self.scan_path(jid, name).read_bytes(), data)
+        self.assertEqual(list((Path(self.tmp.name) / "data" / jid / "parts").glob("*")), [])
+        self.assertEqual(json.loads(self.req(f"/scans/{jid}/files?name={name}")[1])["offset"], len(data))
+        code, r = self.put_file(jid, name, data)  # already complete: harmless
+        self.assertEqual((code, r["complete"]), (200, True))
+
+    def test_a_cut_connection_keeps_the_valid_prefix(self):
+        files = make_files()
+        name = "images/IMG_0001.jpg"
+        data = files[name]
+        jid = self.create(files)[1]["id"]
+        conn = http.client.HTTPConnection("127.0.0.1", self.srv.server_address[1])
+        conn.putrequest("PUT", f"/scans/{jid}/files?name={name}")
+        conn.putheader("Upload-Offset", "0")
+        conn.putheader("Content-Length", str(len(data)))
+        conn.endheaders()
+        conn.send(data[:25])
+        time.sleep(0.2)
+        conn.sock.close()
+        for _ in range(50):
+            off = json.loads(self.req(f"/scans/{jid}/files?name={name}")[1])["offset"]
+            if off == 25:
+                break
+            time.sleep(0.1)
+        self.assertEqual(off, 25)
+        self.assertFalse(self.scan_path(jid, name).exists())
+        code, r = self.put_file(jid, name, data, 25)
+        self.assertEqual((code, r["complete"]), (200, True))
+        self.assertEqual(self.scan_path(jid, name).read_bytes(), data)
+
+    def test_a_retry_takes_over_from_a_connection_that_is_still_open_but_dead(self):
+        # The phone lost signal or the app was killed; the server still waits on the old socket. The
+        # retry must not be refused as "busy" until the 120 s timeout: the newest request wins.
+        files = make_files()
+        name = "images/IMG_0001.jpg"
+        data = files[name]
+        jid = self.create(files)[1]["id"]
+        conn = http.client.HTTPConnection("127.0.0.1", self.srv.server_address[1])
+        conn.putrequest("PUT", f"/scans/{jid}/files?name={name}")
+        conn.putheader("Upload-Offset", "0")
+        conn.putheader("Content-Length", str(len(data)))
+        conn.endheaders()
+        conn.send(data[:25])  # ...and then silence, socket left open
+        for _ in range(50):
+            off = json.loads(self.req(f"/scans/{jid}/files?name={name}")[1])["offset"]
+            if off == 25:
+                break
+            time.sleep(0.1)
+        self.assertEqual(off, 25)
+        code, r = self.put_file(jid, name, data, 25)
+        self.assertEqual((code, r["complete"]), (200, True))
+        self.assertEqual(self.scan_path(jid, name).read_bytes(), data)
+        conn.close()
+
+    def test_the_manifest_answer_says_how_much_of_a_half_sent_file_is_already_here(self):
+        files = make_files()
+        name = "images/IMG_0001.jpg"
+        jid = self.create(files)[1]["id"]
+        self.put_file(jid, name, files[name], 0, n=25)
+        code, body = self.req(f"/scans/{jid}/manifest", "POST", manifest(files))
+        r = json.loads(body)
+        self.assertEqual(r["partial"], {name: 25})
+        self.assertIn(name, r["missing"])
+        self.assertEqual(r["bytes_missing"], sum(len(b) for b in files.values()) - 25)
+
+    def test_wrong_checksum_is_refused_and_the_file_is_not_kept(self):
+        files = make_files()
+        name = "images/IMG_0001.jpg"
+        jid = self.create(files)[1]["id"]
+        evil = b"\xff" * len(files[name])
+        code, r = self.put_file(jid, name, evil)
+        self.assertEqual(code, 422)
+        self.assertFalse(self.scan_path(jid, name).exists())
+        self.assertEqual(json.loads(self.req(f"/scans/{jid}/files?name={name}")[1])["offset"], 0)
+        self.assertEqual(self.put_file(jid, name, files[name])[0], 200)
+
+    def test_only_listed_files_and_never_outside_the_scan(self):
+        jid = self.create(make_files())[1]["id"]
+        for bad in ["images/other.jpg", "../evil.jpg", "images/../../evil.jpg", "/tmp/evil", "", "..%2Fevil.jpg"]:
+            self.assertEqual(self.put_file(jid, bad, b"x")[0], 404, bad)
+            self.assertEqual(self.req(f"/scans/{jid}/files?name={bad}")[0], 404, bad)
+        self.assertEqual(self.put_file("0" * 16, "session.json", b"{}")[0], 404)
+        self.assertFalse((Path(self.tmp.name) / "evil.jpg").exists())
+        self.assertFalse((Path(self.tmp.name) / "data" / "evil.jpg").exists())
+
+    def test_bytes_beyond_the_manifest_size_are_refused(self):
+        files = make_files()
+        name = "images/IMG_0001.jpg"
+        jid = self.create(files)[1]["id"]
+        self.assertEqual(self.req(f"/scans/{jid}/files?name={name}", "PUT", files[name] + b"x", {"Upload-Offset": "0"})[0], 400)
+        self.assertEqual(self.req(f"/scans/{jid}/files?name={name}", "PUT", b"x", {})[0], 400)  # no offset
+
+    def test_build_refuses_a_scan_with_missing_files(self):
+        files = make_files(2)
+        jid = self.create(files)[1]["id"]
+        self.upload_missing(jid, files, ["session.json", "images/IMG_0001.jpg"])
+        code, b = self.req(f"/scans/{jid}/build", "POST")
+        self.assertEqual(code, 409)
+        self.assertEqual(json.loads(b)["missing"], ["images/IMG_0002.jpg"])
+        self.assertEqual(json.loads(self.req(f"/jobs/{jid}")[1])["status"], "uploading")
+        self.upload_missing(jid, files, ["images/IMG_0002.jpg"])
+        self.assertEqual(self.req(f"/scans/{jid}/build", "POST")[0], 202)
+        self.assertEqual(self.wait(jid, {"done", "failed"})["status"], "done")
+        self.assertEqual(self.req("/scans/0123456789abcdef/build", "POST")[0], 404)
+        self.assertEqual(self.req(f"/scans/{jid}/build?quality=ultra", "POST")[0], 400)
+
+    def test_the_worker_never_builds_a_partial_scan(self):
+        store = self.srv.RequestHandlerClass.store
+        files = make_files(2)
+        jid = store.new_job("low")
+        seed_files(store, jid, files)
+        self.scan_path(jid, "images/IMG_0002.jpg").unlink()  # lost behind the server's back
+        store.enqueue(jid)
+        j = self.wait(jid, {"done", "failed"})
+        self.assertEqual(j["status"], "failed")
+        self.assertIn("incomplete", j["error"])
+
+    def test_add_photos_sends_only_the_new_ones_and_rebuilds(self):
+        v1 = make_files(2)
+        jid = self.sync(v1)
+        self.assertEqual(self.wait(jid, {"done"})["status"], "done")
+        v2 = {**make_files(3), "session.json": b'{"more": 1}'}  # one new photo, session.json changed
+        code, b = self.req(f"/scans/{jid}/manifest", "POST", manifest(v2))
+        r = json.loads(b)
+        self.assertEqual(code, 200, r)
+        self.assertEqual(sorted(r["missing"]), ["images/IMG_0003.jpg", "session.json"])
+        self.assertEqual(r["have"], 2)
+        # the finished model stays available while the new photos travel
+        self.assertEqual(json.loads(self.req(f"/jobs/{jid}")[1])["status"], "done")
+        self.assertEqual(self.req(f"/scans/{jid}/build", "POST")[0], 409)
+        self.upload_missing(jid, v2, r["missing"])
+        self.assertEqual(self.req(f"/scans/{jid}/build", "POST")[0], 202)
+        self.assertEqual(self.wait(jid, {"done"})["status"], "done")
+        inputs = (Path(self.tmp.name) / "data" / jid / "work" / "inputs.txt").read_text()
+        self.assertEqual(inputs, "IMG_0001.jpg,IMG_0002.jpg,IMG_0003.jpg+session")
+        self.assertEqual(self.scan_path(jid, "session.json").read_bytes(), b'{"more": 1}')
+
+    def test_removed_photos_do_not_linger_for_the_next_build(self):
+        jid = self.sync(make_files(3))
+        self.wait(jid, {"done"})
+        keep = make_files(3)
+        del keep["images/IMG_0002.jpg"]
+        code, b = self.req(f"/scans/{jid}/manifest", "POST", manifest(keep))
+        self.assertEqual(json.loads(b)["missing"], [])
+        self.assertFalse(self.scan_path(jid, "images/IMG_0002.jpg").exists())
+        (self.scan_path(jid, "images") / "stray.jpg").write_bytes(b"x")  # something the app never listed
+        self.assertEqual(self.req(f"/scans/{jid}/manifest", "POST", manifest(keep))[0], 200)
+        self.assertEqual(sorted(p.name for p in self.scan_path(jid, "images").iterdir()), ["IMG_0001.jpg", "IMG_0003.jpg"])
+        self.assertEqual(self.req(f"/scans/{jid}/build", "POST")[0], 202)
+        self.wait(jid, {"done"})
+        inputs = (Path(self.tmp.name) / "data" / jid / "work" / "inputs.txt").read_text()
+        self.assertEqual(inputs, "IMG_0001.jpg,IMG_0003.jpg+session")
+
+    def test_a_changed_file_with_the_same_name_is_requested_again(self):
+        files = make_files(1)
+        jid = self.sync(files)
+        self.wait(jid, {"done"})
+        edited = {**files, "images/IMG_0001.jpg": b"\xff\xd8\xff" + b"new" * 20}
+        r = json.loads(self.req(f"/scans/{jid}/manifest", "POST", manifest(edited))[1])
+        self.assertEqual(r["missing"], ["images/IMG_0001.jpg"])
+        self.assertFalse(self.scan_path(jid, "images/IMG_0001.jpg").exists())
+
+    def test_a_scan_that_is_building_cannot_be_changed(self):
+        store = self.srv.RequestHandlerClass.store
+        jid = store.new_job("low")
+        seed_files(store, jid, make_files())
+        for status in ("queued", "running"):
+            store.write(jid, status=status)
+            self.assertEqual(self.req(f"/scans/{jid}/manifest", "POST", manifest(make_files(2)))[0], 409)
+            self.assertEqual(self.put_file(jid, "session.json", b"{}")[0], 409)
+            self.assertEqual(self.req(f"/scans/{jid}/build", "POST")[0], 409)
+
+    def test_job_reports_how_many_photos_arrived(self):
+        files = make_files(3)
+        jid = self.create(files)[1]["id"]
+        self.upload_missing(jid, files, ["session.json", "images/IMG_0001.jpg"])
+        j = json.loads(self.req(f"/jobs/{jid}")[1])
+        self.assertEqual((j["status"], j["photos_have"], j["photos_total"]), ("uploading", 1, 3))
+        self.assertNotIn("built_hash", j)
+
+    def test_quality_can_change_at_build(self):
+        files = make_files()
+        r = self.create(files, "low")[1]
+        self.upload_missing(r["id"], files, r["missing"])
+        self.req(f"/scans/{r['id']}/build?quality=check", "POST")
+        self.assertEqual(self.wait(r["id"], {"done"})["quality"], "check")
+
+    def test_state_survives_a_server_restart(self):
+        files = make_files(2)
+        jid = self.create(files)[1]["id"]
+        self.upload_missing(jid, files, ["session.json"])
+        self.put_file(jid, "images/IMG_0001.jpg", files["images/IMG_0001.jpg"], 0, 20)
         store2 = server.Store(Path(self.tmp.name) / "data", Path(self.tmp.name) / "p.py")
-        self.assertIsNone(store2.read(jid))
+        self.assertEqual(store2.read(jid)["status"], "uploading")
+        st = store2.sync_state(jid)
+        self.assertEqual(st["missing"], ["images/IMG_0001.jpg", "images/IMG_0002.jpg"])
+        self.assertEqual(store2.part_path(jid, "images/IMG_0001.jpg").stat().st_size, 20)
+
+    def test_idle_unbuilt_scans_expire_but_recent_ones_do_not(self):
+        store = self.srv.RequestHandlerClass.store
+        old, fresh, finished = (self.create(make_files())[1]["id"] for _ in range(3))
+        store.write(old, touched=time.time() - 2 * server.UPLOAD_TTL)
+        store.write(finished, status="done", touched=time.time() - 2 * server.UPLOAD_TTL)  # built models are never expired here
+        store2 = server.Store(Path(self.tmp.name) / "data", Path(self.tmp.name) / "p.py")
+        self.assertIsNone(store2.read(old))
+        self.assertIsNotNone(store2.read(fresh))
+        self.assertIsNotNone(store2.read(finished))
+
+    def test_disk_guard(self):
+        store = self.srv.RequestHandlerClass.store
+        files = make_files()
+        store.free_bytes = lambda: 10
+        c, r = self.create(files)
+        self.assertEqual(c, 507)
+        self.assertIn("disk", r["error"])
+        self.assertEqual(json.loads(self.req("/jobs")[1]), [])  # nothing half-created
+        store.free_bytes = lambda: 1 << 40
+        jid = self.create(files)[1]["id"]
+        store.free_bytes = lambda: 10
+        self.assertEqual(self.put_file(jid, "images/IMG_0001.jpg", files["images/IMG_0001.jpg"])[0], 507)
+        self.assertFalse(self.scan_path(jid, "images/IMG_0001.jpg").exists())
+        self.assertEqual(self.req(f"/scans/{jid}/manifest", "POST", manifest(make_files(3)))[0], 507)
+
+    def test_concurrent_writers_to_one_file_are_refused_not_corrupting(self):
+        store = self.srv.RequestHandlerClass.store
+        files = make_files()
+        jid = self.create(files)[1]["id"]
+        lock = store.file_lock(jid + "images/IMG_0001.jpg")
+        with lock:
+            self.assertEqual(self.put_file(jid, "images/IMG_0001.jpg", files["images/IMG_0001.jpg"])[0], 409)
+        self.assertEqual(self.put_file(jid, "images/IMG_0001.jpg", files["images/IMG_0001.jpg"])[0], 200)
 
 
 class Delete(Base):
     def test_delete_job(self):
-        jid = json.loads(self.req("/jobs", "POST", make_zip())[1])["id"]
+        jid = self.sync(make_files())
         self.wait(jid, {"done"})
         self.assertEqual(self.req(f"/jobs/{jid}", "DELETE")[0], 200)
         self.assertEqual(self.req(f"/jobs/{jid}")[0], 404)
@@ -203,8 +495,7 @@ class Failure(Base):
     stub = STUB_FAIL
 
     def test_failed_job_reports_error(self):
-        jid = json.loads(self.req("/jobs", "POST", make_zip())[1])["id"]
-        j = self.wait(jid, {"done", "failed"})
+        j = self.wait(self.sync(make_files()), {"done", "failed"})
         self.assertEqual(j["status"], "failed")
         self.assertIn("ReconstructMesh", j["error"])
 
@@ -223,7 +514,7 @@ class Retry(Base):
     """)
 
     def failed_job(self):
-        jid = json.loads(self.req("/jobs", "POST", make_zip())[1])["id"]
+        jid = self.sync(make_files())
         self.assertEqual(self.wait(jid, {"done", "failed"})["status"], "failed")
         return jid
 
@@ -245,13 +536,23 @@ class Retry(Base):
         self.assertEqual(j["status"], "failed")
         self.assertIn("from scratch", self.req(f"/jobs/{jid}/log")[1].decode())
 
+    def test_new_photos_start_the_build_from_scratch_but_an_unchanged_scan_continues(self):
+        jid = self.failed_job()
+        self.assertEqual(self.req(f"/scans/{jid}/build", "POST")[0], 202)  # same photos: finished stages are kept
+        self.assertEqual(self.wait(jid, {"done", "failed"})["status"], "done")
+        files = make_files(2)
+        self.req(f"/scans/{jid}/manifest", "POST", manifest(files))
+        self.upload_missing(jid, files, ["images/IMG_0002.jpg"])
+        self.req(f"/scans/{jid}/build", "POST")
+        self.assertEqual(self.wait(jid, {"done", "failed"})["status"], "failed")  # work was wiped: first-run failure again
+
     def test_only_failed_jobs_retry(self):
         store = self.srv.RequestHandlerClass.store
         jid = store.new_job("low")
         self.assertEqual(self.req(f"/jobs/{jid}/retry", "POST")[0], 409)  # uploading
         self.assertEqual(self.req("/jobs/0123456789abcdef/retry", "POST")[0], 404)
         store.write(jid, status="failed")
-        self.assertEqual(self.req(f"/jobs/{jid}/retry", "POST")[0], 409)  # no scan.zip left
+        self.assertEqual(self.req(f"/jobs/{jid}/retry", "POST")[0], 409)  # no scan files
 
 
 STUB_SLOW = textwrap.dedent("""
@@ -299,7 +600,7 @@ class Orphans(unittest.TestCase):
     def start_job(self):
         self.store = server.Store(self.t / "data", self.t / "p.py")
         jid = self.store.new_job("low")
-        (self.store.dir(jid) / "scan.zip").write_bytes(make_zip())
+        seed_files(self.store, jid, make_files())
         self.store.enqueue(jid)
         for _ in range(100):
             j = self.store.read(jid)
@@ -343,7 +644,6 @@ class Orphans(unittest.TestCase):
         try:
             jid = "ab" * 8
             (self.t / "data" / jid).mkdir(parents=True)
-            (self.t / "data" / jid / "scan.zip").write_bytes(make_zip())
             (self.t / "data" / jid / "job.json").write_text(json.dumps(
                 {"id": jid, "status": "running", "quality": "low", "created": time.time(),
                  "pid": bystander.pid, "pgid": bystander.pid}))
@@ -388,8 +688,7 @@ class Operations(Base):
         self.assertEqual(store.list(), [])  # timings.json is not mistaken for a job
 
     def test_finished_job_feeds_history(self):
-        _, b = self.req("/jobs?quality=low", "POST", make_zip())
-        self.wait(json.loads(b)["id"], {"done"})
+        self.wait(self.sync(make_files()), {"done"})
         j = json.loads(self.req("/jobs")[1])[0]
         self.assertEqual(j["photos"], 1)
         self.assertIsNone(j["eta"])
@@ -416,15 +715,6 @@ class Operations(Base):
         self.assertEqual(left, set("cdef"))
         self.assertEqual(store.prune(0), 0)  # 0 = keep forever
 
-    def test_upload_refused_when_the_disk_is_nearly_full(self):
-        store = self.srv.RequestHandlerClass.store
-        store.free_bytes = lambda: 10
-        code, b = self.req("/jobs?quality=low", "POST", make_zip())
-        self.assertEqual(code, 507)
-        self.assertIn("disk", json.loads(b)["error"])
-        self.assertEqual(self.req("/jobs")[0], 200)
-        self.assertEqual(json.loads(self.req("/jobs")[1]), [])  # nothing half-created
-
 
 class Auth(Base):
     token = "s3cret"
@@ -433,13 +723,17 @@ class Auth(Base):
         self.assertEqual(self.req("/health")[0], 200)
         self.assertEqual(self.req("/jobs")[0], 401)
         self.assertEqual(self.req("/status")[0], 401)
-        self.assertEqual(self.req("/jobs", "POST", make_zip())[0], 401)
-        self.assertEqual(self.req("/jobs/0123456789abcdef/retry", "POST")[0], 401)
+        jid = "0123456789abcdef"
+        for method, path in [("POST", "/scans?quality=low"), ("POST", f"/scans/{jid}/manifest"), ("POST", f"/scans/{jid}/build"),
+                             ("PUT", f"/scans/{jid}/files?name=session.json"), ("GET", f"/scans/{jid}/files?name=session.json"),
+                             ("POST", f"/jobs/{jid}/retry"), ("DELETE", f"/jobs/{jid}")]:
+            self.assertEqual(self.req(path, method, manifest(make_files()) if method != "GET" else None, {"Upload-Offset": "0"})[0], 401, path)
         self.assertEqual(self.req("/jobs", headers={"Authorization": "Bearer nope"})[0], 401)
+        self.assertEqual(self.create(make_files(), headers={"Authorization": "Bearer nope"})[0], 401)
+        self.assertEqual(self.req("/jobs")[0], 401)
         h = {"Authorization": "Bearer s3cret"}
-        code, b = self.req("/jobs", "POST", make_zip(), h)
-        self.assertEqual(code, 202)
-        self.assertEqual(self.wait(json.loads(b)["id"], {"done", "failed"}, h)["status"], "done")
+        jid = self.sync(make_files(), headers=h)
+        self.assertEqual(self.wait(jid, {"done", "failed"}, h)["status"], "done")
 
 
 class Recovery(unittest.TestCase):
@@ -449,7 +743,7 @@ class Recovery(unittest.TestCase):
             (t / "p.py").write_text(STUB_OK)
             store = server.Store(t / "data", t / "p.py")
             jid = store.new_job("low")
-            (store.dir(jid) / "scan.zip").write_bytes(make_zip())
+            seed_files(store, jid, make_files())
             store.write(jid, status="running")
             store2 = server.Store(t / "data", t / "p.py")  # simulated restart
             for _ in range(100):
@@ -458,15 +752,14 @@ class Recovery(unittest.TestCase):
                 time.sleep(0.1)
             self.assertEqual(store2.read(jid)["status"], "done")
 
-    def test_unfinished_upload_discarded_on_restart(self):
+    def test_a_scan_still_being_synced_is_kept_on_restart(self):
         with tempfile.TemporaryDirectory() as t:
             t = Path(t)
             (t / "p.py").write_text(STUB_OK)
             store = server.Store(t / "data", t / "p.py")
-            jid = store.new_job("low")  # status=uploading, never completed
+            jid = store.new_job("low")  # status=uploading, never built
             store2 = server.Store(t / "data", t / "p.py")
-            self.assertIsNone(store2.read(jid))
-            self.assertFalse(store2.dir(jid).exists())
+            self.assertEqual(store2.read(jid)["status"], "uploading")
 
 
 if __name__ == "__main__":
