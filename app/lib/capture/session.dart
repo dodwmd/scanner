@@ -79,26 +79,64 @@ class CaptureSession {
   /// which the pipeline's sequential matcher relies on).
   String nextFileName() => 'IMG_${(photos.length + 1).toString().padLeft(4, '0')}.jpg';
 
-  Future<void> save() => _jsonFile.writeAsString(
+  /// Written to a temp file and renamed, so a crash or a full disk mid-write
+  /// can never leave a half-written session.json that hides the photos.
+  Future<void> save() async {
+    final tmp = File('${_jsonFile.path}.tmp');
+    await tmp.writeAsString(
       const JsonEncoder.withIndent(' ').convert({
         'version': 1,
         'name': name,
         'created': created.toUtc().toIso8601String(),
         if (jobId != null) 'job_id': jobId,
         'photos': photos.map((p) => p.toJson()).toList(),
-      }));
+      }),
+      flush: true,
+    );
+    await tmp.rename(_jsonFile.path);
+  }
 
+  /// Loads a scan. If session.json is missing or unreadable but the photos are
+  /// still there, rebuilds the scan from the image files (the per-photo notes
+  /// such as compass heading are lost, the photos are not).
   static Future<CaptureSession?> load(Directory dir) async {
     final f = File('${dir.path}/session.json');
-    if (!await f.exists()) return null;
-    final j = jsonDecode(await f.readAsString()) as Map<String, dynamic>;
-    return CaptureSession(
+    try {
+      if (await f.exists()) {
+        final j = jsonDecode(await f.readAsString()) as Map<String, dynamic>;
+        return CaptureSession(
+          dir: dir,
+          name: j['name'] as String,
+          created: DateTime.parse(j['created'] as String),
+          jobId: j['job_id'] as String?,
+          photos: (j['photos'] as List).map((e) => PhotoMeta.fromJson(e as Map<String, dynamic>)).toList(),
+        );
+      }
+    } on Object {
+      // fall through to recovery
+    }
+    return _recover(dir);
+  }
+
+  static Future<CaptureSession?> _recover(Directory dir) async {
+    final images = Directory('${dir.path}/images');
+    if (!await images.exists()) return null;
+    final files = [
+      await for (final e in images.list())
+        if (e is File && RegExp(r'\.jpe?g$', caseSensitive: false).hasMatch(e.path)) e,
+    ]..sort((a, b) => a.path.compareTo(b.path));
+    if (files.isEmpty) return null;
+    final s = CaptureSession(
       dir: dir,
-      name: j['name'] as String,
-      created: DateTime.parse(j['created'] as String),
-      jobId: j['job_id'] as String?,
-      photos: (j['photos'] as List).map((e) => PhotoMeta.fromJson(e as Map<String, dynamic>)).toList(),
+      name: 'Recovered scan',
+      created: (await files.first.stat()).modified,
+      photos: [
+        for (final f in files)
+          PhotoMeta(file: 'images/${f.uri.pathSegments.last}', time: (await f.stat()).modified),
+      ],
     );
+    await s.save(); // so the next launch finds a good file
+    return s;
   }
 
   static Future<List<CaptureSession>> listAll(Directory root) async {
