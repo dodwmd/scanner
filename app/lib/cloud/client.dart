@@ -113,8 +113,14 @@ class JobStatus {
 }
 
 class CloudException implements Exception {
-  CloudException(this.message, {this.retryable = false});
+  CloudException(this.message, {this.retryable = false, this.unauthorized = false, this.missing = false});
   final String message;
+
+  /// The server answered 401: the token is wrong or was revoked.
+  final bool unauthorized;
+
+  /// The job is gone from the server (deleted, pruned or the server was wiped).
+  final bool missing;
 
   /// Network trouble or a server hiccup (worth retrying), as opposed to a rejection.
   final bool retryable;
@@ -126,6 +132,17 @@ class _OffsetMismatch implements Exception {
   _OffsetMismatch(this.offset);
   final int offset;
 }
+
+/// What a failed status poll means for the scan card.
+enum PollIssue { offline, tokenRejected, goneFromServer, other }
+
+PollIssue classifyPollError(CloudException e) => e.retryable
+    ? PollIssue.offline
+    : e.unauthorized
+        ? PollIssue.tokenRejected
+        : e.missing
+            ? PollIssue.goneFromServer
+            : PollIssue.other;
 
 /// The server protocol version this app understands (server/server.py API_VERSION).
 const supportedApi = 2;
@@ -185,6 +202,7 @@ class ScannerClient {
           ? 'Server rejected the token (401)'
           : 'Server error $code: $detail',
       retryable: code >= 500,
+      unauthorized: code == 401,
     );
   }
 
@@ -316,7 +334,7 @@ class ScannerClient {
     final resp = await (await _open(c, 'GET', _uri('/jobs/$id'))).close();
     final body = await utf8.decodeStream(resp);
     if (resp.statusCode == 404) {
-      throw CloudException('Job no longer exists on the server');
+      throw CloudException('Job no longer exists on the server', missing: true);
     }
     if (resp.statusCode != 200) _fail(resp.statusCode, body);
     return JobStatus.fromJson(jsonDecode(body) as Map<String, dynamic>);

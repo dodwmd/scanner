@@ -61,6 +61,7 @@ class _ScansPageState extends State<ScansPage> with WidgetsBindingObserver {
   final Set<String> _unreachable = {}; // job ids whose last poll hit a network error
   Timer? _poll;
   ScanSort _sort = ScanSort.newest;
+  bool _tokenRejected = false; // the last poll got a 401
 
   @override
   void initState() {
@@ -147,21 +148,34 @@ class _ScansPageState extends State<ScansPage> with WidgetsBindingObserver {
           }
           if (mounted) {
             setState(() {
+              _tokenRejected = false;
               _unreachable.remove(id);
               _jobs[id] = st;
             });
           }
         } on CloudException catch (e) {
           if (!mounted) continue;
-          if (e.retryable) {
-            // Network trouble (power save, Wi-Fi roaming): keep what we knew
-            // and try again on the next poll.
-            setState(() => _unreachable.add(id));
-          } else {
-            setState(() {
-              _unreachable.remove(id);
-              _jobs[id] = JobStatus(id: id, status: 'failed', error: e.message);
-            });
+          switch (classifyPollError(e)) {
+            case PollIssue.offline:
+              // Network trouble (power save, Wi-Fi roaming): keep what we knew
+              // and try again on the next poll.
+              setState(() => _unreachable.add(id));
+            case PollIssue.tokenRejected:
+              // Not the scan's fault: leave its state alone and tell the user how to fix it.
+              setState(() {
+                _unreachable.remove(id);
+                _tokenRejected = true;
+              });
+            case PollIssue.goneFromServer:
+              setState(() {
+                _unreachable.remove(id);
+                _jobs[id] = JobStatus(id: id, status: 'gone');
+              });
+            case PollIssue.other:
+              setState(() {
+                _unreachable.remove(id);
+                _jobs[id] = JobStatus(id: id, status: 'failed', error: e.message);
+              });
           }
         }
       }
@@ -285,7 +299,10 @@ class _ScansPageState extends State<ScansPage> with WidgetsBindingObserver {
       quality: quality,
     );
     await next.save(await settingsFile());
-    setState(() => _settings = next);
+    setState(() {
+      _settings = next;
+      _tokenRejected = false;
+    });
     _refreshJobs();
   }
 
@@ -551,6 +568,7 @@ class _ScansPageState extends State<ScansPage> with WidgetsBindingObserver {
       'done' => (s.newSinceUpload > 0 ? 'Model ready · ${s.newSinceUpload} new photos' : 'Model ready', Palette.accent, false),
       'failed' => ('Failed', Palette.bad, false),
       'uploading' => ('Upload paused', Palette.warn, false),
+      'gone' => ('Not on the server any more', Palette.warn, false),
       'queued' => ('Queued', Palette.warn, true),
       _ => (stageInfo(job.stage) == null ? 'Processing' : 'Building · step ${stageInfo(job.stage)!.step} of ${stageInfo(job.stage)!.of}', Palette.accent, true),
     };
@@ -760,9 +778,12 @@ class _ScansPageState extends State<ScansPage> with WidgetsBindingObserver {
                   final shown = sortScans(sessions, _sort, _sizes);
                   return ListView.separated(
                     padding: const EdgeInsets.fromLTRB(16, 0, 16, 96),
-                    itemCount: shown.length + 1,
+                    itemCount: shown.length + 1 + (_tokenRejected ? 1 : 0),
                     separatorBuilder: (_, _) => const SizedBox(height: 12),
-                    itemBuilder: (_, i) => i == 0
+                    itemBuilder: (_, k) {
+                      if (_tokenRejected && k == 0) return _TokenBanner(onFix: _editSettings);
+                      final i = _tokenRejected ? k - 1 : k;
+                      return i == 0
                         ? Row(children: [
                             Expanded(
                               child: Text(storageSummary(sessions, _sizes), style: Theme.of(context).textTheme.labelSmall),
@@ -777,11 +798,36 @@ class _ScansPageState extends State<ScansPage> with WidgetsBindingObserver {
                               ],
                             ),
                           ])
-                        : _card(shown[i - 1]),
+                        : _card(shown[i - 1]);
+                    },
                   );
                 }),
     );
   }
+}
+
+class _TokenBanner extends StatelessWidget {
+  const _TokenBanner({required this.onFix});
+  final VoidCallback onFix;
+
+  @override
+  Widget build(BuildContext context) => Container(
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: Palette.warn.withValues(alpha: 0.12),
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: Palette.warn.withValues(alpha: 0.4)),
+        ),
+        child: Row(children: [
+          const Icon(Icons.vpn_key_outlined, color: Palette.warn),
+          const SizedBox(width: 12),
+          const Expanded(
+            child: Text('The server rejected your access token, so progress cannot be updated. Your scans are safe.',
+                style: TextStyle(height: 1.35)),
+          ),
+          TextButton(onPressed: onFix, child: const Text('Fix')),
+        ]),
+      );
 }
 
 class _NoThumb extends StatelessWidget {

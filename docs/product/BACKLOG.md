@@ -106,6 +106,9 @@ Low/medium/high builds now pass `--close-holes 150` to ReconstructMesh (default 
 ### B-32 Time-remaining estimate  P1 S  [done; needs real builds to have data]
 The server times every stage of each finished build (not retried ones) in `timings.json` (last 50) and, while a job runs, estimates seconds left: median seconds-per-photo of the same quality for the current and later stages, scaled by this scan's photo count; the card shows "Working out where each photo was taken · about 4 min left". With no history for that quality/stage it shows nothing extra (steps only), so a new server never invents a number. Unit-tested (scaling, same-quality only, never negative, no-data cases). Not verified: accuracy on real builds (no history exists yet; the first build of each quality has no estimate).
 
+### B-33 Fault handling in the scan list  P1 S  [done]
+Fault-injected on the emulator against the stub server. Before: a revoked token or a job deleted on the server marked the scan "Failed" with a retry that could not work. Now: token rejected (401) shows a banner "The server rejected your access token ... Your scans are safe" with a Fix button and leaves scan states alone; a job gone from the server shows "Not on the server any more" and the upload button rebuilds it; server down shows "Server unreachable, retrying" (already worked) and recovers on the next poll. Classification unit-tested (`classifyPollError`). Not injected: a server that dies mid-upload (covered earlier by the resumable-upload tests) and mid-download of a model.
+
 ### B-15 Account + purchase flow  P2 L  (deferred: no monetisation yet)
 
 ### B-16 Store listing assets  P0 M  [drafted: see STORE_LISTING.md]

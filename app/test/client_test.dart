@@ -113,6 +113,15 @@ class FakeServer {
   Future<void> close() => http.close(force: true);
 }
 
+Future<CloudException?> pollError(ScannerClient c, String id) async {
+  try {
+    await c.status(id);
+  } on CloudException catch (e) {
+    return e;
+  }
+  return null;
+}
+
 void main() {
   late FakeServer fake;
   late Directory tmp;
@@ -201,6 +210,20 @@ void main() {
       expect(describeStatus({'api': 99}).message, contains('Update Meshwalk'));
       expect(describeStatus({'api': 99}).ok, isFalse);
       expect(describeStatus({'api': 2, 'running': 0, 'queued': 0}).message, contains('idle'));
+    });
+  });
+
+  group('poll errors are told apart', () {
+    test('revoked token, deleted job, dead server', () async {
+      final bad = ScannerClient(cfg(token: 'revoked'));
+      final e1 = await pollError(bad, jobId);
+      expect(e1!.unauthorized, isTrue);
+      expect(classifyPollError(e1), PollIssue.tokenRejected);
+      final e2 = await pollError(ScannerClient(cfg()), 'ffffffffffffffff');
+      expect(e2!.missing, isTrue);
+      expect(classifyPollError(e2), PollIssue.goneFromServer);
+      expect(classifyPollError(CloudException('x', retryable: true)), PollIssue.offline);
+      expect(classifyPollError(CloudException('Server error 400: bad')), PollIssue.other);
     });
   });
 
