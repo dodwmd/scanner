@@ -45,6 +45,8 @@ dependencies:
   model_viewer_plus: ^1.10.0
   wakelock_plus: ^1.8.0
   package_info_plus: ^10.2.2
+  flutter_local_notifications: ^23.2.0
+  workmanager: ^0.10.10
 
 dev_dependencies:
   flutter_test:

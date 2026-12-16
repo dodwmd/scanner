@@ -13,6 +13,8 @@ import 'cloud/client.dart';
 import 'cloud/retry.dart';
 import 'cloud/server_page.dart';
 import 'about_page.dart';
+import 'notify/notifier.dart';
+import 'notify/watcher.dart';
 import 'onboarding.dart';
 import 'theme.dart';
 import 'viewer/model_page.dart';
@@ -121,6 +123,18 @@ class _ScansPageState extends State<ScansPage> with WidgetsBindingObserver {
         }
         try {
           final st = await client.status(id);
+          if (st.status == 'done' || st.status == 'failed') {
+            final pend = await pendingJobs();
+            if ((await pend.load()).contains(id)) {
+              await pend.remove(id);
+              if (st.status == 'done' &&
+                  WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+                await showModelReady(ReadyModel(s.name, id));
+              }
+            }
+          } else if (st.isActive) {
+            await (await pendingJobs()).add(id);
+          }
           if (mounted) {
             setState(() {
               _unreachable.remove(id);
@@ -227,6 +241,37 @@ class _ScansPageState extends State<ScansPage> with WidgetsBindingObserver {
     _refreshJobs();
   }
 
+  /// Remember that the user is waiting for this job and, with their OK, tell them when it is done.
+  Future<void> _watchForReady(String jobId) async {
+    await (await pendingJobs()).add(jobId);
+    try {
+      // Ask once, in plain words, before Android's own dialog.
+      final asked = File('${(await getApplicationDocumentsDirectory()).path}/notify_asked');
+      if (!await asked.exists()) {
+        if (!mounted) return;
+        final yes = await showDialog<bool>(
+          context: context,
+          builder: (c) => AlertDialog(
+            title: const Text('Tell you when it is ready?'),
+            content: const Text(
+              'Building the model takes a few minutes. Meshwalk can show a notification when it is done, '
+              'even if the app is closed.',
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Not now')),
+              TextButton(onPressed: () => Navigator.pop(c, true), child: const Text('Notify me')),
+            ],
+          ),
+        );
+        await asked.writeAsString('1');
+        if (yes != true) return;
+      }
+      if (await requestNotificationPermission()) await watchInBackground();
+    } catch (_) {
+      // notifications are a nicety; never fail the upload because of them
+    }
+  }
+
   Future<void> _openAbout() async {
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
@@ -276,6 +321,8 @@ class _ScansPageState extends State<ScansPage> with WidgetsBindingObserver {
         },
       );
       _snack('Uploaded. The server is processing it.');
+      final id = s.jobId;
+      if (id != null) await _watchForReady(id);
       await _reload();
     } on CloudException catch (e) {
       _snack('Upload interrupted: ${e.message}. Tap upload to resume.');

@@ -20,7 +20,7 @@ Models and photos stay on the server until you delete the job in the app [hosted
 A "coverage check" job is deleted from the server automatically when the check ends.
 
 ## Permissions
-Camera: to take the photos. Internet: to talk to the server. The app also reads the phone's motion and compass
+Camera: to take the photos. Internet: to talk to the server. Notifications (optional): to tell you when a 3D model is ready; the app then checks the server in the background every 15 minutes or so while it is waiting for a model. The app also reads the phone's motion and compass
 sensors to help you capture steadily; that data is not sent anywhere except as the per-photo compass direction.
 
 ## What we do not do

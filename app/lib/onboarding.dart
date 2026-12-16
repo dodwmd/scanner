@@ -43,7 +43,8 @@ const onboardingSteps = <_Step>[
     Icons.lock_outline,
     'Your photos stay yours',
     'Scans are stored on this phone. Photos are only sent when you tap upload, to the server you choose. '
-        'Meshwalk needs the camera and nothing else: no location, no contacts, no account.',
+        'Meshwalk needs the camera, and optionally notifications so it can tell you when a model is ready. '
+        'No location, no contacts, no account.',
   ),
 ];
 

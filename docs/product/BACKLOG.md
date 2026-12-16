@@ -60,8 +60,11 @@ Play Console Android vitals first; optional in-app "send diagnostics" the user t
 ### B-12 Real sample scan  P2 S
 Replace the synthetic sample with a real, redistributable scan (own room) once a phone capture is verified.
 
-### B-13 Notification when a model is ready  P1 M
-Today the user must open the app. Needs FCM or a polling foreground service; FCM adds an SDK and a Data safety item.
+### B-13 Notification when a model is ready  P1 M  [done, no account needed]
+Uploads add the job to a persisted "waiting" list; a WorkManager task (about every 15 min, network required) polls the server and shows a local notification, then stops itself when nothing is waiting. Asks once in plain words, then Android's own dialog. Old finished scans never notify.
+- Verified on the emulator against a stub server: dialog, permission, notification shown for the right scan, waiting list cleared, no duplicate. Logic unit-tested (`watcher_test.dart`).
+- Limits: up to ~15 min (often longer under Doze/battery saver) delay, not instant; no tap-to-open-model (opens the app); small icon not re-checked after switching to the monochrome mesh; not run on a real phone/OEM battery managers. `workmanager_android` still applies the Kotlin Gradle plugin (Flutter warns this will break in a future release): re-check on Flutter upgrades.
+- Instant push would need FCM (Firebase account, SDK, Data safety item): not done.
 
 ### B-14 Guided "fill the gaps" re-scan  P1 M  [slice done]
 After a coverage check the viewer says how bad it is (looks complete / a few gaps / big gaps), what to do, and which compass directions have no photos at all; the capture screen keeps a "Last check: 8% gaps, 3 new photos since" line.
