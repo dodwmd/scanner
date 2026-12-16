@@ -215,7 +215,7 @@ class _ScansPageState extends State<ScansPage> with WidgetsBindingObserver {
                 decoration: InputDecoration(
                   labelText: 'Server address',
                   hintText: 'https://scan.example.com',
-                  helperMaxLines: 2,
+                  helperMaxLines: 4,
                   helperText: url.text.trim().toLowerCase().startsWith('http://')
                       ? 'Not encrypted: photos and token travel in the clear. Use https:// if you can.'
                       : null,

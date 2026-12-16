@@ -109,6 +109,9 @@ The server times every stage of each finished build (not retried ones) in `timin
 ### B-33 Fault handling in the scan list  P1 S  [done]
 Fault-injected on the emulator against the stub server. Before: a revoked token or a job deleted on the server marked the scan "Failed" with a retry that could not work. Now: token rejected (401) shows a banner "The server rejected your access token ... Your scans are safe" with a Fix button and leaves scan states alone; a job gone from the server shows "Not on the server any more" and the upload button rebuilds it; server down shows "Server unreachable, retrying" (already worked) and recovers on the next poll. Classification unit-tested (`classifyPollError`). Not injected: a server that dies mid-upload (covered earlier by the resumable-upload tests) and mid-download of a model.
 
+### B-34 Large-text pass  P2 S  [done]
+Checked at 180% system font scale on the emulator: scan list, capture, viewer, server settings, About. Fixes: status chips wrap to two lines instead of cutting "Not on the server any more"; the insecure-HTTP hint in server settings shows up to four lines. Not checked at large text: onboarding, coverage-check sheet, server screen.
+
 ### B-15 Account + purchase flow  P2 L  (deferred: no monetisation yet)
 
 ### B-16 Store listing assets  P0 M  [drafted: see STORE_LISTING.md]

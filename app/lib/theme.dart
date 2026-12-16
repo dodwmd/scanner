@@ -144,7 +144,7 @@ class StatusChip extends StatelessWidget {
           Flexible(
             child: Text(
               label,
-              maxLines: 1,
+              maxLines: 2, // large text: wrap rather than cut the state off
               overflow: TextOverflow.ellipsis,
               style: TextStyle(color: color, fontSize: 12.5, fontWeight: FontWeight.w600),
             ),
